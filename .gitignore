@@ -1,0 +1,18 @@
+# Local design artifacts; keep DESIGN.md tracked at the root.
+/docs/
+
+# Flutter and Dart generated files.
+.dart_tool/
+.flutter-plugins-dependencies
+.pub/
+.pub-cache/
+/build/
+/coverage/
+
+# Local IDE configuration.
+.idea/
+*.iml
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/
+.ignore
