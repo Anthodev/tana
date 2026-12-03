@@ -1,11 +1,3 @@
-/// A one-off payment committed to the local ledger.
-///
-/// [paidOn] is a timezone-neutral civil-date carrier: its `year`, `month` and
-/// `day` are the original local calendar components, held in a UTC
-/// [DateTime] so host zone rules can never shift them. Never call
-/// [DateTime.toLocal] or [DateTime.toUtc] on it; format or compare its
-/// components directly. The date is persisted as `yyyy-MM-dd`, never as a
-/// timestamp.
 class Payment {
   const Payment({
     required this.id,
@@ -18,11 +10,11 @@ class Payment {
   final String name;
   final int amountCents;
 
-  /// Local civil date carried in UTC; only year/month/day are meaningful.
+  /// UTC carries the local calendar components without time-zone shifts.
+  /// Use them directly: converting to local time can change the date.
   final DateTime paidOn;
 }
 
-/// The payments of one civil month together with their exact total.
 class MonthPayments {
   MonthPayments({
     required List<Payment> payments,

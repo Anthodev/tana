@@ -4,10 +4,7 @@ import 'package:flutter/services.dart'
     show LogicalKeyboardKey, TextInputFormatter;
 import 'package:material_ui/material_ui.dart';
 
-/// Halo design tokens from `DESIGN.md` §5.
-///
-/// Colors are resolved from the active brightness; components never hard-code
-/// palette values outside this class.
+/// Halo design tokens from `DESIGN.md` §5, resolved from the active brightness.
 class HaloColors {
   const HaloColors({
     required this.brightness,
@@ -155,7 +152,6 @@ class HaloColors {
   }
 }
 
-/// Theme data that pins Material defaults to the Halo palette.
 abstract final class HaloTheme {
   static final ThemeData light = _build(HaloColors.light);
   static final ThemeData dark = _build(HaloColors.dark);
@@ -392,7 +388,6 @@ class _HaloBackgroundPainter extends CustomPainter {
   }
 }
 
-/// App frame: Halo background, safe area and the screen content.
 class HaloScaffold extends StatelessWidget {
   const HaloScaffold({
     super.key,
@@ -419,7 +414,6 @@ class HaloScaffold extends StatelessWidget {
   }
 }
 
-/// Centered, width-capped page content with the Halo gutter.
 class HaloContent extends StatelessWidget {
   const HaloContent({
     super.key,
@@ -479,7 +473,6 @@ class HaloPanel extends StatelessWidget {
   }
 }
 
-/// Small eyebrow line used above titles and amounts.
 class HaloEyebrow extends StatelessWidget {
   const HaloEyebrow({super.key, required this.text});
 
@@ -830,7 +823,7 @@ class _HaloTextButtonState extends State<HaloTextButton> {
   }
 }
 
-/// Halo form field used by the add and edit steps.
+/// Halo form field for the payment wizard.
 class HaloTextField extends StatelessWidget {
   const HaloTextField({
     super.key,

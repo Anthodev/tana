@@ -20,7 +20,7 @@ Future<void>? _initialization;
 /// Loads the French date symbols used by every formatter here.
 ///
 /// Call once after Flutter bindings are initialized and before formatting a
-/// date. Repeated calls share the same initialization.
+/// date.
 Future<void> initializePaymentDateFormatting() {
   return _initialization ??= initializeDateFormatting('fr_FR');
 }

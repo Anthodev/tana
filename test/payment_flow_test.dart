@@ -187,8 +187,6 @@ void main() {
     expect(find.text('Train'), findsNothing);
     expect(find.text('12,50\u00a0€'), findsNWidgets(2));
 
-    // The off-month payment is committed and persisted even though the
-    // displayed month excludes it.
     final january = await app.tester.runAsync(
       () => app.store.readMonth(DateTime(2027, 1)),
     );

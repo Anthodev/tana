@@ -28,8 +28,7 @@ class PaymentsHomePage extends StatefulWidget {
   final PaymentStoreOpener openStore;
   final DateTime Function() now;
 
-  /// Opens the add route. Home refreshes the month when it returns a payment;
-  /// a null result means the user cancelled.
+  /// Opens the add route and refreshes the month when it returns a payment.
   final Future<Payment?> Function(PaymentStore store) onAddPayment;
 
   /// Opens the read-only detail for a saved payment.

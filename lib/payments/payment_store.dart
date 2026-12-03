@@ -2,10 +2,6 @@ import 'package:sqflite/sqflite.dart';
 
 import 'payment.dart';
 
-/// Durable local storage for one-off payments.
-///
-/// The schema stores a local civil date as `yyyy-MM-dd`; no timestamp or UTC
-/// value is persisted.
 class PaymentStore {
   PaymentStore._(this._database);
 
@@ -14,7 +10,6 @@ class PaymentStore {
 
   final Database _database;
 
-  /// Opens, creating the schema on a fresh database.
   static Future<PaymentStore> open({
     required DatabaseFactory factory,
     required String path,
@@ -41,10 +36,6 @@ CREATE TABLE payments(
     return PaymentStore._(database);
   }
 
-  /// Inserts one payment and returns the committed record.
-  ///
-  /// The incoming [paidOn] components are retained as the civil date; the
-  /// returned [Payment.paidOn] is a UTC carrier for those components.
   Future<Payment> addPayment({
     required String name,
     required int amountCents,
@@ -64,10 +55,7 @@ CREATE TABLE payments(
     );
   }
 
-  /// Reads one civil month in save order, with an exact `BigInt` total.
-  ///
-  /// Month bounds use zone-neutral civil arithmetic. Returned
-  /// [Payment.paidOn] values carry the stored components in UTC.
+  /// Orders by payment date, then by save order for payments on the same day.
   Future<MonthPayments> readMonth(DateTime month) async {
     final first = DateTime.utc(month.year, month.month, 1);
     final last = DateTime.utc(month.year, month.month + 1, 0);
