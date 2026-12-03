@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
@@ -5,8 +6,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:tana/main.dart';
+import 'package:tana/halo/halo.dart';
 import 'package:tana/payments/payment_format.dart';
 import 'package:tana/payments/payment_store.dart';
+
+const _deleteLabel = 'Supprimer';
+const _deleteTitle = 'Supprimer ce paiement ?';
+
+Finder _deleteDialogAction(String label) => find.descendant(
+  of: find.byType(AlertDialog),
+  matching: find.widgetWithText(TextButton, label),
+);
 
 void main() {
   setUpAll(() async {
@@ -318,6 +328,321 @@ void main() {
     expect(find.text('12,50\u00a0€'), findsNWidgets(2));
   });
 
+  _flowTest('edits a saved payment and keeps the committed detail on screen', (
+    app,
+  ) async {
+    final tester = app.tester;
+
+    await app.tap('Café');
+    app.expectDetail('Café', '12,50\u00a0€', '12 décembre 2026');
+    await app.tap('Modifier');
+    const editTitle = 'Modifier la fiche';
+    expect(
+      Focus.of(tester.element(find.text(editTitle))).hasPrimaryFocus,
+      isTrue,
+    );
+    expect(tester.testTextInput.isVisible, isFalse);
+    expect(tester.widget<EditableText>(app.editName).controller.text, 'Café');
+    expect(
+      tester.widget<EditableText>(app.editAmount).controller.text,
+      '12,50',
+    );
+    expect(find.text('Type'), findsOneWidget);
+    expect(find.text('Paiement'), findsNWidgets(2));
+    expect(find.text('Récurrence'), findsOneWidget);
+    expect(find.text('Ponctuelle'), findsOneWidget);
+    expect(find.text('12 décembre 2026'), findsOneWidget);
+
+    await tester.enterText(app.editName, '   ');
+    await tester.testTextInput.receiveAction(TextInputAction.next);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<EditableText>(app.editAmount).focusNode.hasPrimaryFocus,
+      isTrue,
+    );
+    await tester.enterText(app.editAmount, '0');
+    const save = 'Enregistrer les modifications';
+    await app.tap(save);
+    expect(find.text(editTitle), findsOneWidget);
+    expect(find.text(kInvalidPaymentNameMessage), findsOneWidget);
+    expect(find.text(kInvalidPaymentAmountMessage), findsOneWidget);
+    await tester.enterText(app.editName, 'Brouillon');
+    await tester.pumpAndSettle();
+    expect(find.text(kInvalidPaymentNameMessage), findsNothing);
+    expect(find.text(kInvalidPaymentAmountMessage), findsOneWidget);
+    await tester.enterText(app.editAmount, '80');
+    await tester.pumpAndSettle();
+    expect(find.text(kInvalidPaymentAmountMessage), findsNothing);
+    await app.tap('Retour');
+    app.expectDetail('Café', '12,50\u00a0€', '12 décembre 2026');
+    expect(Focus.of(tester.element(find.text('Café'))).hasPrimaryFocus, isTrue);
+
+    await app.tap('Modifier');
+    expect(tester.widget<EditableText>(app.editName).controller.text, 'Café');
+    await tester.enterText(app.editName, 'Autre brouillon');
+    await app.systemBack();
+    app.expectDetail('Café', '12,50\u00a0€', '12 décembre 2026');
+    expect(find.text('Fiche enregistrée.'), findsNothing);
+    await app.tap('Retour');
+    expect(find.text('20,50\u00a0€'), findsOneWidget);
+
+    await app.tap('Café');
+    await app.tap('Modifier');
+    await tester.enterText(app.editName, '  Café et gâteau  ');
+    await tester.enterText(app.editAmount, '15,25');
+    await app.saveEdit();
+    app.expectDetail('Café et gâteau', '15,25\u00a0€', '12 décembre 2026');
+    final status = find.text('Fiche enregistrée.');
+    expect(tester.getSemantics(status).flagsCollection.isLiveRegion, isTrue);
+    expect(
+      Focus.of(tester.element(find.text('Café et gâteau'))).hasPrimaryFocus,
+      isTrue,
+    );
+
+    await app.tap('Modifier');
+    expect(
+      tester.widget<EditableText>(app.editName).controller.text,
+      'Café et gâteau',
+    );
+    expect(
+      tester.widget<EditableText>(app.editAmount).controller.text,
+      '15,25',
+    );
+    await app.systemBack();
+    expect(status, findsOneWidget);
+    await app.tap('Retour');
+    await app.waitFor(find.text('23,25\u00a0€'));
+    await app.relaunch();
+    expect(find.text('23,25\u00a0€'), findsOneWidget);
+    await app.tap('Café et gâteau');
+    app.expectDetail('Café et gâteau', '15,25\u00a0€', '12 décembre 2026');
+    expect(status, findsNothing);
+
+    await app.tap(_deleteLabel);
+    expect(
+      find.text('Ce paiement sera définitivement supprimé.'),
+      findsOneWidget,
+    );
+    await app.tap('Annuler');
+    app.expectDetail('Café et gâteau', '15,25\u00a0€', '12 décembre 2026');
+
+    await app.tap(_deleteLabel);
+    await app.systemBack();
+    app.expectDetail('Café et gâteau', '15,25\u00a0€', '12 décembre 2026');
+
+    await app.tap(_deleteLabel);
+    await tester.tapAt(const Offset(8, 8));
+    await tester.pumpAndSettle();
+    expect(find.text(_deleteTitle), findsNothing);
+    app.expectDetail('Café et gâteau', '15,25\u00a0€', '12 décembre 2026');
+    await app.tap('Retour');
+    expect(find.text('23,25\u00a0€'), findsOneWidget);
+
+    await app.tap('Café et gâteau');
+    await app.tap(_deleteLabel);
+    await app.confirmDelete();
+    await app.waitFor(find.text('Train'));
+    await tester.pumpAndSettle();
+    expect(find.text('Café et gâteau'), findsNothing);
+    expect(find.text('8,00\u00a0€'), findsNWidgets(2));
+
+    await app.relaunch();
+    expect(find.text('Café et gâteau'), findsNothing);
+    expect(find.text('Train'), findsOneWidget);
+    expect(find.text('8,00\u00a0€'), findsNWidgets(2));
+  }, seed: _seedDecemberPayments);
+
+  _flowTest('moves a saved payment to the next month', (app) async {
+    await app.tap('Café');
+    await app.tap('Modifier');
+    await app.tap('Date du paiement');
+    final dialog = find.byType(DatePickerDialog);
+    final tester = app.tester;
+    expect(
+      tester.widget<DatePickerDialog>(dialog).initialDate,
+      DateTime(2026, 12, 12),
+    );
+    await tester.tap(find.byTooltip('Mois suivant'));
+    await tester.pumpAndSettle();
+    final firstOfMonth = find
+        .descendant(of: dialog, matching: find.text('1'))
+        .hitTestable();
+    await tester.tap(firstOfMonth);
+    await tester.pumpAndSettle();
+    await app.tap('Annuler');
+    expect(find.text('12 décembre 2026'), findsOneWidget);
+
+    await app.tap('Date du paiement');
+    await tester.tap(find.byTooltip('Mois suivant'));
+    await tester.pumpAndSettle();
+    await tester.tap(firstOfMonth);
+    await tester.pumpAndSettle();
+    await app.tap('OK');
+    await app.saveEdit();
+    app.expectDetail('Café', '12,50\u00a0€', '1 janvier 2027');
+
+    await app.systemBack();
+    await app.waitFor(find.text('Train'));
+    expect(find.text('Café'), findsNothing);
+    expect(find.text('8,00\u00a0€'), findsNWidgets(2));
+    app.now = DateTime(2027, 1, 1);
+    await app.relaunch();
+    expect(find.text('Janvier 2027'), findsOneWidget);
+    expect(find.text('Café'), findsOneWidget);
+    expect(find.text('Train'), findsNothing);
+    expect(find.text('12,50\u00a0€'), findsNWidgets(2));
+    await app.tap('Café');
+    app.expectDetail('Café', '12,50\u00a0€', '1 janvier 2027');
+  }, seed: _seedDecemberPayments);
+
+  _flowTest('retains a failed edit and commits only once despite rapid Back', (
+    app,
+  ) async {
+    final tester = app.tester;
+    await app.execute('''
+      CREATE TRIGGER reject_test_update BEFORE UPDATE ON payments
+      BEGIN SELECT RAISE(ABORT, 'test rejection'); END
+    ''');
+    await app.tap('Café');
+    await app.tap('Modifier');
+    await tester.enterText(app.editName, 'Café et gâteau');
+    await tester.enterText(app.editAmount, '15,25');
+    final error = find.text('Impossible d’enregistrer le paiement.');
+    const saveLabel = 'Enregistrer les modifications';
+    await app.press(saveLabel);
+    await app.waitFor(error);
+    expect(find.text('Modifier la fiche'), findsOneWidget);
+    expect(tester.getSemantics(error).flagsCollection.isLiveRegion, isTrue);
+    expect(
+      tester.widget<EditableText>(app.editName).controller.text,
+      'Café et gâteau',
+    );
+    expect(
+      tester.widget<EditableText>(app.editAmount).controller.text,
+      '15,25',
+    );
+    expect(find.text('12 décembre 2026'), findsOneWidget);
+
+    await app.execute('DROP TRIGGER reject_test_update');
+    await app.execute('''
+      CREATE TRIGGER reject_second_test_update BEFORE UPDATE ON payments
+      WHEN OLD.name = 'Café et gâteau'
+      BEGIN
+        UPDATE payments SET name = 'Duplicate write' WHERE id = OLD.id;
+        SELECT RAISE(IGNORE);
+      END
+    ''');
+    await app.whileWritesBlocked(() async {
+      final save = find.text(saveLabel);
+      await tester.ensureVisible(save);
+      final savePosition = tester.getCenter(save);
+      final backPosition = tester.getCenter(find.text('Retour'));
+      for (final (index, position) in [
+        savePosition,
+        backPosition,
+        savePosition,
+      ].indexed) {
+        final pointer = index + 42;
+        tester.binding.handlePointerEvent(
+          PointerDownEvent(pointer: pointer, position: position),
+        );
+        tester.binding.handlePointerEvent(
+          PointerUpEvent(pointer: pointer, position: position),
+        );
+      }
+      expect(await tester.binding.handlePopRoute(), isTrue);
+      await tester.pumpAndSettle();
+      expect(find.text('Modifier la fiche'), findsOneWidget);
+      await app.systemBack();
+      expect(find.text('Modifier la fiche'), findsOneWidget);
+      expect(find.text('Fiche enregistrée.'), findsNothing);
+    });
+    await app.waitFor(find.text('Fiche enregistrée.'));
+    await tester.pumpAndSettle();
+    app.expectDetail('Café et gâteau', '15,25\u00a0€', '12 décembre 2026');
+    await app.tap('Retour');
+    await app.waitFor(find.text('23,25\u00a0€'));
+    expect(find.text('Café et gâteau'), findsOneWidget);
+    expect(find.text('Train'), findsOneWidget);
+  }, seed: _seedDecemberPayments);
+
+  _flowTest('retries a failed deletion and blocks competing actions and Back', (
+    app,
+  ) async {
+    final tester = app.tester;
+    await app.execute('''
+      CREATE TRIGGER reject_test_delete BEFORE DELETE ON payments
+      BEGIN SELECT RAISE(ABORT, 'test rejection'); END
+    ''');
+    await app.tap('Café');
+    final detail = ModalRoute.of(tester.element(find.text('Modifier')))!;
+    expect(detail.popDisposition, RoutePopDisposition.pop);
+    await app.tap(_deleteLabel);
+    await app.confirmDelete();
+    final error = find.text('Impossible de supprimer le paiement.');
+    await app.waitFor(error);
+    await tester.pumpAndSettle();
+    expect(tester.getSemantics(error).flagsCollection.isLiveRegion, isTrue);
+    app.expectDetail('Café', '12,50\u00a0€', '12 décembre 2026');
+    expect(detail.popDisposition, RoutePopDisposition.pop);
+    await app.execute('DROP TRIGGER reject_test_delete');
+    await app.tap(_deleteLabel);
+    expect(detail.popDisposition, RoutePopDisposition.doNotPop);
+    await app.whileWritesBlocked(() async {
+      final confirm = _deleteDialogAction(_deleteLabel);
+      final onConfirm = tester.widget<TextButton>(confirm).onPressed!;
+      await tester.tap(confirm);
+      onConfirm();
+      expect(await tester.binding.handlePopRoute(), isTrue);
+      await tester.pumpAndSettle();
+      expect(find.text(_deleteTitle), findsNothing);
+      expect(error, findsNothing);
+      expect(detail.isCurrent, isTrue);
+      expect(detail.popDisposition, RoutePopDisposition.doNotPop);
+      app.expectDetail('Café', '12,50\u00a0€', '12 décembre 2026');
+
+      for (final label in ['Retour', 'Modifier', _deleteLabel]) {
+        await app.tap(label);
+        expect(find.text('Modifier la fiche'), findsNothing);
+        expect(find.text(_deleteTitle), findsNothing);
+        app.expectDetail('Café', '12,50\u00a0€', '12 décembre 2026');
+      }
+      await app.systemBack();
+      app.expectDetail('Café', '12,50\u00a0€', '12 décembre 2026');
+    });
+    await app.waitFor(find.text('Train'));
+    await tester.pumpAndSettle();
+    expect(find.text('Café'), findsNothing);
+    expect(find.text('8,00\u00a0€'), findsNWidgets(2));
+  }, seed: _seedDecemberPayments);
+
+  _flowTest('a failed home refresh does not relabel a committed deletion', (
+    app,
+  ) async {
+    await app.execute('''
+      CREATE TRIGGER corrupt_after_test_delete AFTER DELETE ON payments
+      WHEN OLD.name = 'Café'
+      BEGIN
+        INSERT INTO payments (name, amount_cents, paid_on)
+        VALUES ('test corrupt row', 'not an integer', OLD.paid_on);
+      END
+    ''');
+    await app.tap('Café');
+    await app.tap(_deleteLabel);
+    await app.confirmDelete();
+    await app.waitFor(find.text('Impossible de charger les dépenses.'));
+    await app.tester.pumpAndSettle();
+    expect(find.text('Impossible de supprimer le paiement.'), findsNothing);
+    expect(find.text('Modifier'), findsNothing);
+    expect(find.text('Café'), findsNothing);
+
+    await app.execute("DELETE FROM payments WHERE name = 'test corrupt row'");
+    await app.press('Réessayer');
+    await app.waitFor(find.text('Train'));
+    expect(find.text('Café'), findsNothing);
+    expect(find.text('8,00\u00a0€'), findsNWidgets(2));
+  }, seed: _seedDecemberPayments);
+
   for (final brightness in Brightness.values) {
     _flowTest('wraps a long payment at both sizes in ${brightness.name}', (
       app,
@@ -357,12 +682,64 @@ void main() {
       await tester.tap(rowAmount);
       await tester.pumpAndSettle();
       app.expectDetail(name, '12,50\u00a0€', '12 décembre 2026');
+      await app.tap('Modifier');
+      await tester.tap(app.editAmount);
+      await tester.pumpAndSettle();
+      tester.view.viewInsets = const FakeViewPadding(bottom: 280);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<EditableText>(app.editAmount).keyboardType,
+        const TextInputType.numberWithOptions(decimal: true),
+      );
+      expect(tester.testTextInput.isVisible, isTrue);
+      expect(app.editAmount.hitTestable(), findsOneWidget);
+      expect(find.text('Retour').hitTestable(), findsOneWidget);
+      await tester.enterText(app.editAmount, '13,25');
+      await app.saveEdit();
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      app.expectDetail(name, '13,25\u00a0€', '12 décembre 2026');
+      await app.expectSafeDeleteConfirmation(name);
+      tester.view.padding = const FakeViewPadding(bottom: 24);
+      await tester.pumpAndSettle();
+      await app.execute('''
+        CREATE TRIGGER reject_test_delete BEFORE DELETE ON payments
+        BEGIN SELECT RAISE(ABORT, 'test rejection'); END
+      ''');
+      await app.tap(_deleteLabel);
+      await app.confirmDelete();
+      final error = find.text('Impossible de supprimer le paiement.');
+      await app.waitFor(error);
+      await tester.pumpAndSettle();
+      expect(error.hitTestable(), findsOneWidget);
+      expect(
+        tester.getRect(error).bottom,
+        lessThanOrEqualTo(
+          tester.view.physicalSize.height - tester.view.padding.bottom,
+        ),
+      );
+      expect(tester.getSemantics(error).flagsCollection.isLiveRegion, isTrue);
+      tester.view.resetPadding();
       tester.view.physicalSize = const Size(390, 844);
       await tester.pumpAndSettle();
       expect(tester.getSize(find.text(name)).height, greaterThan(62));
+      await app.expectSafeDeleteConfirmation(name);
       expect(tester.takeException(), isNull);
     }, brightness: brightness);
   }
+}
+
+Future<void> _seedDecemberPayments(PaymentStore store) async {
+  await store.addPayment(
+    name: 'Café',
+    amountCents: 1250,
+    paidOn: DateTime(2026, 12, 12),
+  );
+  await store.addPayment(
+    name: 'Train',
+    amountCents: 800,
+    paidOn: DateTime(2026, 12, 13),
+  );
 }
 
 void _flowTest(
@@ -379,6 +756,7 @@ void _flowTest(
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetViewInsets);
+    addTearDown(tester.view.resetPadding);
     addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
 
     final app = (await tester.runAsync(() async {
@@ -399,11 +777,7 @@ void _flowTest(
     }))!;
     try {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await tester.pumpWidget(
-        MainApp(openStore: () async => app.store, now: () => app.now),
-      );
-      await app.waitFor(find.text('Dépenses'));
-      await tester.pumpAndSettle();
+      await app.launch();
       await body(app);
     } finally {
       // Cancel MainApp's pending month-boundary timer before tearing down the DB.
@@ -420,11 +794,38 @@ class _Flow {
   final WidgetTester tester;
   final Directory directory;
   final String path;
-  final PaymentStore store;
+  PaymentStore store;
   DateTime now;
 
   Finder get _entry => find.byType(EditableText);
   EditableText get input => tester.widget<EditableText>(_entry);
+
+  Finder get editName => _editField('Nom');
+  Finder get editAmount => _editField('Montant (€)');
+
+  Finder _editField(String label) => find.descendant(
+    of: find.byWidgetPredicate(
+      (widget) => widget is HaloTextField && widget.label == label,
+    ),
+    matching: _entry,
+  );
+
+  Future<void> launch() async {
+    await tester.pumpWidget(
+      MainApp(openStore: () async => store, now: () => now),
+    );
+    await waitFor(find.text('Dépenses'));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> relaunch() async {
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    store = (await tester.runAsync(
+      () => PaymentStore.open(factory: databaseFactoryFfiNoIsolate, path: path),
+    ))!;
+    await launch();
+  }
 
   Future<void> waitFor(Finder finder) async {
     for (var frame = 0; frame < 60 && finder.evaluate().isEmpty; frame++) {
@@ -475,6 +876,41 @@ class _Flow {
     await tester.pumpAndSettle();
   }
 
+  Future<void> saveEdit() async {
+    await press('Enregistrer les modifications');
+    await waitFor(find.text('Fiche enregistrée.'));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> confirmDelete() => tester.tap(_deleteDialogAction(_deleteLabel));
+
+  Future<void> expectSafeDeleteConfirmation(String name) async {
+    final safeBottom = tester.view.physicalSize.height - 24;
+    tester.view.padding = const FakeViewPadding(bottom: 24);
+    await tester.pumpAndSettle();
+    final delete = find.widgetWithText(TextButton, _deleteLabel);
+    await tester.ensureVisible(delete);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(delete).width, greaterThanOrEqualTo(44));
+    expect(tester.getSize(delete).height, greaterThanOrEqualTo(44));
+    expect(tester.getRect(delete).bottom, lessThanOrEqualTo(safeBottom));
+    await tap(_deleteLabel);
+    expect(find.text(_deleteTitle), findsOneWidget);
+    for (final label in ['Annuler', _deleteLabel]) {
+      final action = _deleteDialogAction(label);
+      expect(action.hitTestable(), findsOneWidget);
+      expect(tester.getSize(action).width, greaterThanOrEqualTo(44));
+      expect(tester.getSize(action).height, greaterThanOrEqualTo(44));
+      expect(tester.getRect(action).bottom, lessThanOrEqualTo(safeBottom));
+    }
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text(_deleteTitle), findsNothing);
+    expect(Focus.of(tester.element(find.text(name))).hasPrimaryFocus, isTrue);
+    tester.view.resetPadding();
+    await tester.pumpAndSettle();
+  }
+
   void expectFold(String amount) {
     expect(find.text('Décembre 2026').hitTestable(), findsOneWidget);
     expect(find.text('Total du mois').hitTestable(), findsOneWidget);
@@ -492,10 +928,34 @@ class _Flow {
       'Ponctuelle',
       'Date du paiement',
       date,
+      'Modifier',
+      _deleteLabel,
     ]) {
       expect(find.text(label), findsOneWidget);
     }
-    expect(find.text('Modifier'), findsNothing);
+  }
+
+  Future<void> whileWritesBlocked(Future<void> Function() body) async {
+    late final Completer<void> release;
+    late final Future<void> transaction;
+    await tester.runAsync(() async {
+      release = Completer<void>();
+      final acquired = Completer<void>();
+      final database = await databaseFactoryFfiNoIsolate.openDatabase(path);
+      transaction = database.transaction((_) async {
+        acquired.complete();
+        await release.future;
+      });
+      await acquired.future;
+    });
+    try {
+      await body();
+    } finally {
+      await tester.runAsync(() {
+        release.complete();
+        return transaction;
+      });
+    }
   }
 
   Future<void> execute(String sql) async {

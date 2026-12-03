@@ -31,8 +31,16 @@ class PaymentsHomePage extends StatefulWidget {
   /// Opens the add route and refreshes the month when it returns a payment.
   final Future<Payment?> Function(PaymentStore store) onAddPayment;
 
-  /// Opens the read-only detail for a saved payment.
-  final void Function(Payment payment) onOpenPayment;
+  /// Opens the detail route for a saved payment.
+  ///
+  /// The detail reports committed writes through `onChanged`, after which the
+  /// month must be read again.
+  final Future<void> Function(
+    PaymentStore store,
+    Payment payment,
+    Future<void> Function() onChanged,
+  )
+  onOpenPayment;
 
   @override
   State<PaymentsHomePage> createState() => _PaymentsHomePageState();
@@ -46,6 +54,7 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
   bool _readingFailed = false;
   bool _loading = true;
   bool _isAdding = false;
+  bool _detailOpen = false;
   bool _openInFlight = false;
   bool _foreground = true;
   bool _routeWasCurrent = true;
@@ -155,7 +164,7 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
     }
   }
 
-  Future<void> _readMonth() {
+  Future<void> _readMonth({bool invalidate = false}) {
     final store = _store;
     if (store == null || !mounted) {
       return Future<void>.value();
@@ -172,7 +181,7 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
     _activeRead = future;
     setState(() {
       _month = month;
-      if (monthChanged || _monthPayments == null || recovering) {
+      if (monthChanged || _monthPayments == null || recovering || invalidate) {
         _monthPayments = null;
         _loading = true;
       }
@@ -262,6 +271,23 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
       if (mounted) {
         setState(() => _isAdding = false);
       }
+    }
+  }
+
+  Future<void> _handleOpenPayment(Payment payment) async {
+    final store = _store;
+    if (store == null || _detailOpen) {
+      return;
+    }
+    _detailOpen = true;
+    try {
+      await widget.onOpenPayment(
+        store,
+        payment,
+        () => _readMonth(invalidate: true),
+      );
+    } finally {
+      _detailOpen = false;
     }
   }
 
@@ -367,7 +393,7 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
               _ExpensePanel(
                 payments: data.payments,
                 colors: colors,
-                onOpenPayment: widget.onOpenPayment,
+                onOpenPayment: _handleOpenPayment,
               ),
             ],
           ],

@@ -114,12 +114,10 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
 
   Future<void> _pickDate() async {
     if (_saving) return;
-    final date = await showDatePicker(
-      context: context,
-      initialDate: _date!,
-      firstDate: DateTime(1),
-      lastDate: DateTime(9999, 12, 31),
-      currentDate: widget.now(),
+    final date = await pickPaymentDate(
+      context,
+      paidOn: _date!,
+      now: widget.now(),
     );
     if (date != null && mounted) setState(() => _date = date);
   }

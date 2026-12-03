@@ -48,10 +48,15 @@ class MainApp extends StatelessWidget {
               builder: (_) => AddPaymentPage(store: store, now: now),
             ),
           ),
-          onOpenPayment: (payment) {
-            Navigator.of(context).push<void>(
+          onOpenPayment: (store, payment, onChanged) async {
+            await Navigator.of(context).push<void>(
               MaterialPageRoute<void>(
-                builder: (_) => PaymentDetailPage(payment: payment),
+                builder: (_) => PaymentDetailPage(
+                  payment: payment,
+                  store: store,
+                  now: now,
+                  onChanged: onChanged,
+                ),
               ),
             );
           },
