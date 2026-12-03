@@ -112,6 +112,140 @@ void main() {
     expect(november.totalCents, BigInt.from(9900));
   });
 
+  test('updates only the selected payment and survives reopen', () async {
+    final first = await store!.addPayment(
+      name: 'Doublon',
+      amountCents: 100,
+      paidOn: DateTime.utc(2026, 12, 5),
+    );
+    final second = await store!.addPayment(
+      name: 'Doublon',
+      amountCents: 200,
+      paidOn: DateTime.utc(2026, 12, 5),
+    );
+    final third = await store!.addPayment(
+      name: 'Autre',
+      amountCents: 300,
+      paidOn: DateTime.utc(2026, 12, 6),
+    );
+
+    final updated = await store!.updatePayment(
+      id: second.id,
+      name: 'Corrigé',
+      amountCents: 4250,
+      paidOn: DateTime(2026, 12, 5),
+    );
+
+    expect(updated.id, second.id);
+    expect(updated.name, 'Corrigé');
+    expect(updated.amountCents, 4250);
+    expect(_civilDate(updated), '2026-12-05');
+    expect(updated.paidOn.isUtc, isTrue);
+
+    final december = await store!.readMonth(DateTime.utc(2026, 12));
+    expect(
+      december.payments.map((payment) => payment.id),
+      <int>[first.id, second.id, third.id],
+    );
+    expect(
+      december.payments.map((payment) => payment.name),
+      <String>['Doublon', 'Corrigé', 'Autre'],
+    );
+    expect(
+      december.payments.map((payment) => payment.amountCents),
+      <int>[100, 4250, 300],
+    );
+    expect(december.totalCents, BigInt.from(4650));
+
+    await store!.updatePayment(
+      id: second.id,
+      name: 'Corrigé',
+      amountCents: 4250,
+      paidOn: DateTime(2027, 1, 1),
+    );
+
+    await store!.close();
+    store = await PaymentStore.open(
+      factory: databaseFactoryFfi,
+      path: databasePath,
+    );
+
+    final reopenedDecember = await store!.readMonth(DateTime.utc(2026, 12));
+    expect(
+      reopenedDecember.payments.map((payment) => payment.id),
+      <int>[first.id, third.id],
+    );
+    expect(
+      reopenedDecember.payments.map((payment) => payment.name),
+      <String>['Doublon', 'Autre'],
+    );
+    expect(
+      reopenedDecember.payments.map(_civilDate),
+      <String>['2026-12-05', '2026-12-06'],
+    );
+    expect(reopenedDecember.totalCents, BigInt.from(400));
+
+    final reopenedJanuary = await store!.readMonth(DateTime.utc(2027, 1));
+    expect(reopenedJanuary.payments.single.id, second.id);
+    expect(reopenedJanuary.payments.single.name, 'Corrigé');
+    expect(reopenedJanuary.payments.single.amountCents, 4250);
+    expect(_civilDate(reopenedJanuary.payments.single), '2027-01-01');
+    expect(reopenedJanuary.payments.single.paidOn.isUtc, isTrue);
+    expect(reopenedJanuary.totalCents, BigInt.from(4250));
+  });
+
+  test('deletes only the selected payment and survives reopen', () async {
+    final kept = await store!.addPayment(
+      name: 'Doublon',
+      amountCents: 100,
+      paidOn: DateTime.utc(2026, 12, 5),
+    );
+    final removed = await store!.addPayment(
+      name: 'Doublon',
+      amountCents: 200,
+      paidOn: DateTime.utc(2026, 12, 5),
+    );
+
+    await store!.deletePayment(removed.id);
+
+    final december = await store!.readMonth(DateTime.utc(2026, 12));
+    expect(december.payments.map((payment) => payment.id), <int>[kept.id]);
+    expect(december.payments.single.name, 'Doublon');
+    expect(december.payments.single.amountCents, 100);
+    expect(december.totalCents, BigInt.from(100));
+
+    await store!.close();
+    store = await PaymentStore.open(
+      factory: databaseFactoryFfi,
+      path: databasePath,
+    );
+
+    final reopenedDecember = await store!.readMonth(DateTime.utc(2026, 12));
+    expect(reopenedDecember.payments.map((payment) => payment.id), <int>[
+      kept.id,
+    ]);
+    expect(reopenedDecember.totalCents, BigInt.from(100));
+
+    await expectLater(
+      store!.updatePayment(
+        id: removed.id,
+        name: 'Corrigé',
+        amountCents: 4250,
+        paidOn: DateTime.utc(2026, 12, 5),
+      ),
+      throwsStateError,
+    );
+    await expectLater(store!.deletePayment(removed.id), throwsStateError);
+
+    final afterFailures = await store!.readMonth(DateTime.utc(2026, 12));
+    expect(afterFailures.payments.map((payment) => payment.id), <int>[
+      kept.id,
+    ]);
+    expect(afterFailures.payments.single.name, 'Doublon');
+    expect(afterFailures.payments.single.amountCents, 100);
+    expect(afterFailures.totalCents, BigInt.from(100));
+  });
+
   test('sums the exact rows as BigInt beyond the signed 64-bit range',
       () async {
     await store!.addPayment(

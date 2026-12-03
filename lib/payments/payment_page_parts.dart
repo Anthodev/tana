@@ -5,6 +5,18 @@ import '../halo/halo.dart';
 const String paymentRecurrenceLabel = 'Récurrence';
 const String paymentDateLabel = 'Date du paiement';
 
+Future<DateTime?> pickPaymentDate(
+  BuildContext context, {
+  required DateTime paidOn,
+  required DateTime now,
+}) => showDatePicker(
+  context: context,
+  initialDate: DateUtils.dateOnly(paidOn),
+  firstDate: DateTime(1),
+  lastDate: DateTime(9999, 12, 31),
+  currentDate: now,
+);
+
 /// Scrolls the content independently of the Retour bar.
 class PaymentPageLayout extends StatelessWidget {
   const PaymentPageLayout({

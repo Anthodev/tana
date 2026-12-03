@@ -77,7 +77,7 @@ The order is fixed. The total and add button MUST be visible without scrolling o
 
 ### 3.2 Detail
 
-Structure: Retour, type eyebrow, title, amount, property list, "Modifier".
+Structure: Retour, type eyebrow, title, amount, property list, then the actions.
 
 | Element | Specification |
 |---|---|
@@ -85,7 +85,7 @@ Structure: Retour, type eyebrow, title, amount, property list, "Modifier".
 | Title | Detail/wizard title token; wraps and allows long-word breaks. |
 | Amount | Detail total token, `night` color, margins `14px 0 26px`. |
 | Properties | `dt` / `dd` rows separated by a rule, 14 px vertical padding; label left in secondary color, value right at weight 600; value may wrap. |
-| Action | Full-width primary button "Modifier" with a pencil icon. |
+| Actions | Full-width primary button "Modifier" with a pencil icon. A saved one-off payment has a separate "Supprimer" text button in the error color below it. |
 
 Property rows by type:
 
@@ -96,6 +96,10 @@ Property rows by type:
 | Paiement | `Récurrence`; `Date du paiement`. |
 
 Detail does not use a content card; it sits directly on the app light.
+
+For a one-off payment, "Supprimer" on Detail opens a confirmation titled `Supprimer ce paiement ?` with the text `Ce paiement sera définitivement supprimé.`. `Annuler` has initial focus. `Annuler`, Back, and tapping outside close the confirmation without changing the payment. Selecting `Supprimer` in the dialog permanently removes this payment and returns to Home with the month’s list and total refreshed.
+
+If deletion fails, Detail stays open and announces `Impossible de supprimer le paiement.`. A retry requires confirmation again. Deleting a one-off payment is not how a recurring charge is stopped.
 
 ### 3.3 Add
 
@@ -128,11 +132,11 @@ Presentation: choice cards and fields follow §7. The `Précommande` row is a si
 
 From Detail, "Modifier" opens a form titled "Modifier la fiche" with, in order: Nom, Montant (€), Type, Récurrence, Date, then "Enregistrer les modifications".
 
-- Changing Type resets the allowed recurrence choices.
-- Choosing `Précommande` disables recurrence.
-- The date label follows type and recurrence.
+- On a saved one-off payment, `Type · Paiement` and `Récurrence · Ponctuelle` are read-only. Edit Nom, Montant (€), or `Date du paiement`.
+- For types with an editable Type, changing it resets the allowed recurrence choices. `Précommande` disables recurrence. The date label follows type and recurrence.
+- Retour and system Back discard unsaved changes.
 - Saving updates the record, returns to Detail, and announces `Fiche enregistrée.` through the status region.
-- The prototype has no delete action.
+- Home recalculates the displayed month. If the date moves outside that month, the updated Detail stays open and the payment no longer contributes to that month’s list or total.
 
 ### 3.5 Settings
 
@@ -425,6 +429,6 @@ Known gap: Detail, Add, and Edit still borrow the Nacre indigo envelope. The tar
 |---|---|
 | Total and data | Default total = month one-offs + recurring dues + preorders releasing in the month. Turning inclusion off removes preorders from the total and changes the note; "À recevoir" and its counter do not change; turning it on restores the exact previous total. Other-month preorders appear in neither the list nor the total. Monthly items are counted every month from their first charge with end-of-month clamping; yearly items only in their anniversary month. Total is formatted in EUR `fr-FR`, two decimals, tabular. |
 | Home | Order is header, month, total + note, add, À recevoir, Dépenses. Header shows the seal, "tana", and the Réglages pill with no separator. The total is the typographic focus; seigaiha stays behind it and does not impair reading. Preorder cards show date tile, name, amount below the name, and chevron. Expenses share one panel with date left, name + type center, amount right, and wave separators only between rows. Empty states use the exact literals in §3.1. |
-| Detail, Add, Edit | Detail shows the correct eyebrow, title, amount, properties, and "Modifier". Add follows Type → Service (subscription) / Name (payment or `Autre`) → Amount → Recurrence → conditional Date → Summary. `Autre` opens the free name; a preorder forces one-off recurrence and release date. A one-off payment has no Date step and stays editable at the summary. Validation blocks empty names and amounts ≤ 0 with the French field messages. Step numbers are two digits; the primary label is `Suivant` then `Enregistrer`. Saving returns directly to Home and announces `Fiche enregistrée.`; the new row opens Detail. Edit updates type, recurrence, and date, returns to Detail, and announces `Fiche enregistrée.` |
+| Detail, Add, Edit, Delete | Detail shows the correct eyebrow, title, amount, properties, and "Modifier". Add follows Type → Service (subscription) / Name (payment or `Autre`) → Amount → Recurrence → conditional Date → Summary. `Autre` opens the free name; a preorder forces one-off recurrence and release date. A one-off payment has no Date step and stays editable at the summary. Validation blocks empty names and amounts ≤ 0 with the French field messages. Step numbers are two digits; the primary label is `Suivant` then `Enregistrer`. Adding returns to Home and announces `Fiche enregistrée.`; the new row opens Detail. Editing a one-off payment changes only its name, amount, or date, returns to Detail, and announces `Fiche enregistrée.`. In the delete confirmation, `Annuler` has initial focus; cancelling preserves the payment. Confirming removes only that payment permanently and returns to Home with the list and total refreshed. |
 | Settings and theme | `Système` / `Clair` / `Sombre` apply immediately to every screen. `Système` follows the device setting. Inclusion is on by default and its state is understandable without color alone. Retour returns Home and focuses the Réglages pill. |
 | Visual and robustness | Light and dark tokens from §5.1 are used without substitution. The four-layer background and masked seigaiha are reproduced; no motif sits in front of content. Glass is limited to secondary controls; cards stay opaque. Buttons have resting, hover, active, and focus states; translations are removed under reduced motion. Every touch target is at least 44 px and safe areas are respected. Text contrast reaches 4.5:1, including hover; focus reaches 3:1. At 320 px and 390 px there is no horizontal scrolling, and long names (6-preorder set) wrap without squeezing the amount or chevron. The variant bar, URL parameters, demo data, and header theme selector are absent from the target. |

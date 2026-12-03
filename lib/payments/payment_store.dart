@@ -55,6 +55,45 @@ CREATE TABLE payments(
     );
   }
 
+  Future<Payment> updatePayment({
+    required int id,
+    required String name,
+    required int amountCents,
+    required DateTime paidOn,
+  }) async {
+    final civilDate = DateTime.utc(paidOn.year, paidOn.month, paidOn.day);
+    final updated = await _database.update(
+      _table,
+      <String, Object?>{
+        'name': name,
+        'amount_cents': amountCents,
+        'paid_on': _dateKey(civilDate),
+      },
+      where: 'id = ?',
+      whereArgs: <Object?>[id],
+    );
+    if (updated == 0) {
+      throw StateError('Payment $id does not exist.');
+    }
+    return Payment(
+      id: id,
+      name: name,
+      amountCents: amountCents,
+      paidOn: civilDate,
+    );
+  }
+
+  Future<void> deletePayment(int id) async {
+    final deleted = await _database.delete(
+      _table,
+      where: 'id = ?',
+      whereArgs: <Object?>[id],
+    );
+    if (deleted == 0) {
+      throw StateError('Payment $id does not exist.');
+    }
+  }
+
   /// Orders by payment date, then by save order for payments on the same day.
   Future<MonthPayments> readMonth(DateTime month) async {
     final first = DateTime.utc(month.year, month.month, 1);

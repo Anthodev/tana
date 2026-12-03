@@ -88,7 +88,12 @@ void main() {
     required Future<PaymentStore> Function() openStore,
     required DateTime Function() now,
     Future<Payment?> Function(PaymentStore store)? onAddPayment,
-    void Function(Payment payment)? onOpenPayment,
+    Future<void> Function(
+      PaymentStore store,
+      Payment payment,
+      Future<void> Function() onChanged,
+    )?
+    onOpenPayment,
     ThemeMode themeMode = ThemeMode.light,
   }) {
     return MaterialApp(
@@ -102,7 +107,7 @@ void main() {
         openStore: openStore,
         now: now,
         onAddPayment: onAddPayment ?? (_) async => null,
-        onOpenPayment: onOpenPayment ?? (_) {},
+        onOpenPayment: onOpenPayment ?? (_, _, _) async {},
       ),
     );
   }
@@ -200,12 +205,16 @@ void main() {
     });
 
     Payment? openedPayment;
+    var openCount = 0;
+    final pendingOpen = Completer<void>();
     await tester.pumpWidget(
       buildApp(
         openStore: () async => store!,
         now: () => DateTime(2026, 12, 12),
-        onOpenPayment: (payment) {
+        onOpenPayment: (store, payment, onChanged) {
           openedPayment = payment;
+          openCount++;
+          return pendingOpen.future;
         },
       ),
     );
@@ -227,9 +236,22 @@ void main() {
     await tester.tap(find.text('Café'));
     await tester.pump();
 
+    expect(openCount, 1);
     expect(openedPayment?.name, 'Café');
     expect(openedPayment?.amountCents, 1250);
     expect(openedPayment?.paidOn, DateTime.utc(2026, 12, 12));
+
+    // A second tap while the detail route is still open must not open it again.
+    await tester.tap(find.text('Café'));
+    await tester.pump();
+    expect(openCount, 1);
+
+    // Once the detail closes, the same row can be opened again.
+    pendingOpen.complete();
+    await tester.pump();
+    await tester.tap(find.text('Café'));
+    await tester.pump();
+    expect(openCount, 2);
 
     await disposeApp(tester);
   });
@@ -429,6 +451,86 @@ void main() {
     await pumpUntilIdle(tester);
     expect(find.text('Café'), findsOneWidget);
     expect(find.text('12,50\u00a0€'), findsNWidgets(2));
+
+    await disposeApp(tester);
+  });
+
+  testWidgets('a committed detail write hides stale rows until its read lands', (
+    tester,
+  ) async {
+    setSurface(tester, const Size(390, 844));
+    final gate = _ReadGate();
+    await openGatedStore(tester, gate);
+
+    late Payment seeded;
+    await tester.runAsync(() async {
+      seeded = await store!.addPayment(
+        name: 'Café',
+        amountCents: 1250,
+        paidOn: DateTime(2026, 12, 12),
+      );
+    });
+
+    Future<void> Function()? onChanged;
+    final detailOpen = Completer<void>();
+    await tester.pumpWidget(
+      buildApp(
+        openStore: () async => store!,
+        now: () => DateTime(2026, 12, 12),
+        onOpenPayment: (openedStore, payment, changed) {
+          onChanged = changed;
+          return detailOpen.future;
+        },
+      ),
+    );
+    await pumpUntilIdle(tester);
+    expect(find.text('Café'), findsOneWidget);
+    expect(find.text('12,50\u00a0€'), findsNWidgets(2));
+
+    // A resume read snapshots the pre-edit month and stays pending.
+    gate.hold = true;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await pumpUntilCaptures(tester, gate, 1);
+
+    await tester.tap(find.text('Café'));
+    await tester.pump();
+
+    await tester.runAsync(() async {
+      await store!.updatePayment(
+        id: seeded.id,
+        name: 'Café',
+        amountCents: 1525,
+        paidOn: DateTime(2026, 12, 12),
+      );
+    });
+
+    unawaited(onChanged!());
+    await pumpUntilCaptures(tester, gate, 2);
+
+    // Home drops the pre-edit snapshot instead of showing it while loading.
+    expect(find.text('Chargement…'), findsOneWidget);
+    expect(find.text('Café'), findsNothing);
+    expect(find.text('12,50\u00a0€'), findsNothing);
+
+    // Closing Detail while the post-write read is pending keeps them hidden.
+    detailOpen.complete();
+    await tester.pump();
+    expect(find.text('Café'), findsNothing);
+    expect(find.text('12,50\u00a0€'), findsNothing);
+
+    // The stale resume snapshot completing late cannot restore them.
+    expect(gate.releaseAt(0), isTrue);
+    await pumpUntilIdle(tester);
+    expect(find.text('Chargement…'), findsOneWidget);
+    expect(find.text('Café'), findsNothing);
+    expect(find.text('12,50\u00a0€'), findsNothing);
+
+    // The post-write read renders the committed rows and total.
+    expect(gate.releaseNext(), isTrue);
+    await pumpUntilIdle(tester);
+    expect(find.text('Chargement…'), findsNothing);
+    expect(find.text('Café'), findsOneWidget);
+    expect(find.text('15,25\u00a0€'), findsNWidgets(2));
 
     await disposeApp(tester);
   });
@@ -892,6 +994,21 @@ class _GatedDatabase implements Database {
     table,
     values,
     nullColumnHack: nullColumnHack,
+    conflictAlgorithm: conflictAlgorithm,
+  );
+
+  @override
+  Future<int> update(
+    String table,
+    Map<String, Object?> values, {
+    String? where,
+    List<Object?>? whereArgs,
+    ConflictAlgorithm? conflictAlgorithm,
+  }) => _inner.update(
+    table,
+    values,
+    where: where,
+    whereArgs: whereArgs,
     conflictAlgorithm: conflictAlgorithm,
   );
 
