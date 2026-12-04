@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:material_ui/material_ui.dart' show ThemeMode;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:tana/payments/payment.dart';
@@ -498,6 +499,7 @@ void main() {
       store = await openLegacy();
 
       expect(await store!.readIncludePreorders(), isTrue);
+      expect(await store!.readThemeMode(), ThemeMode.system);
 
       final february = DateTime(2027, 2, 12);
       final retained = await store!.readMonth(february);
@@ -630,6 +632,7 @@ void main() {
       store = await openLegacy();
 
       expect(await store!.readIncludePreorders(), isTrue);
+      expect(await store!.readThemeMode(), ThemeMode.system);
 
       final december = await store!.readMonth(DateTime.utc(2026, 12));
       expect(december.expenses, [
@@ -670,6 +673,104 @@ void main() {
       expect(reopened.totalCents(includePreorders: true), BigInt.from(2299));
     },
   );
+
+  test('defaults to the system theme and persists each choice', () async {
+    expect(await store!.readThemeMode(), ThemeMode.system);
+
+    for (final mode in ThemeMode.values) {
+      await store!.setThemeMode(mode);
+      expect(await store!.readThemeMode(), mode);
+
+      await store!.close();
+      store = await PaymentStore.open(
+        factory: databaseFactoryFfi,
+        path: databasePath,
+      );
+      expect(await store!.readThemeMode(), mode);
+    }
+  });
+
+  test('keeps the theme and preorder preferences independent', () async {
+    await store!.setThemeMode(ThemeMode.dark);
+    await store!.setIncludePreorders(false);
+    expect(await store!.readThemeMode(), ThemeMode.dark);
+    expect(await store!.readIncludePreorders(), isFalse);
+
+    await store!.setThemeMode(ThemeMode.light);
+    expect(await store!.readIncludePreorders(), isFalse);
+
+    await store!.setIncludePreorders(true);
+    expect(await store!.readThemeMode(), ThemeMode.light);
+    expect(await store!.readIncludePreorders(), isTrue);
+
+    await store!.close();
+    store = await PaymentStore.open(
+      factory: databaseFactoryFfi,
+      path: databasePath,
+    );
+
+    expect(await store!.readThemeMode(), ThemeMode.light);
+    expect(await store!.readIncludePreorders(), isTrue);
+  });
+
+  test(
+    'upgrades a populated v3 ledger and keeps theme and preorders apart',
+    () async {
+      final legacyPath = '${tempDirectory.path}/legacy_v3.db';
+      await _createLegacyDatabase(
+        path: legacyPath,
+        schemaVersion: 3,
+        includePreorders: false,
+        payments: <Map<String, Object?>>[
+          <String, Object?>{
+            'id': 1,
+            'name': 'Ordinaire',
+            'amount_cents': 250,
+            'paid_on': '2026-12-05',
+          },
+          <String, Object?>{
+            'id': 2,
+            'name': 'Précommande',
+            'amount_cents': 800,
+            'paid_on': '2026-12-20',
+            'is_preorder': 1,
+          },
+        ],
+      );
+
+      await store!.close();
+      store = null;
+      Future<PaymentStore> openLegacy() =>
+          PaymentStore.open(factory: databaseFactoryFfi, path: legacyPath);
+      store = await openLegacy();
+
+      expect(await store!.readThemeMode(), ThemeMode.system);
+      expect(await store!.readIncludePreorders(), isFalse);
+
+      final december = await store!.readMonth(DateTime.utc(2026, 12));
+      expect(december.expenses.single.id, 1);
+      expect(december.expenses.single.name, 'Ordinaire');
+      expect(december.expenses.single.amountCents, 250);
+      expect(december.preorders.single.id, 2);
+      expect(december.preorders.single.name, 'Précommande');
+      expect(december.preorders.single.amountCents, 800);
+      expect(december.totalCents(includePreorders: false), BigInt.from(250));
+      expect(december.totalCents(includePreorders: true), BigInt.from(1050));
+
+      await store!.setThemeMode(ThemeMode.dark);
+      await store!.close();
+      store = null;
+      store = await openLegacy();
+
+      expect(await store!.readThemeMode(), ThemeMode.dark);
+      expect(await store!.readIncludePreorders(), isFalse);
+      final reopened = await store!.readMonth(DateTime.utc(2026, 12));
+      expect(reopened.expenses.single.amountCents, 250);
+      expect(reopened.preorders.single.amountCents, 800);
+      expect(reopened.totalCents(includePreorders: false), BigInt.from(250));
+      expect(reopened.totalCents(includePreorders: true), BigInt.from(1050));
+    },
+  );
 }
 
 Future<void> _createLegacyDatabase({
@@ -677,6 +778,7 @@ Future<void> _createLegacyDatabase({
   required int schemaVersion,
   required List<Map<String, Object?>> payments,
   List<Map<String, Object?>> recurring = const <Map<String, Object?>>[],
+  bool? includePreorders,
 }) async {
   final database = await databaseFactoryFfi.openDatabase(
     path,
@@ -709,6 +811,17 @@ CREATE TABLE recurring_charges(
           'CREATE INDEX recurring_charges_first_charge_on '
           'ON recurring_charges(first_charge_on)',
         );
+        if (schemaVersion < 3) return;
+        await database.execute(
+          'ALTER TABLE payments ADD COLUMN is_preorder '
+          'INTEGER NOT NULL DEFAULT 0 CHECK(is_preorder IN (0, 1))',
+        );
+        await database.execute('''
+CREATE TABLE ledger_preferences(
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  include_preorders INTEGER NOT NULL CHECK(include_preorders IN (0, 1))
+)
+''');
       },
     ),
   );
@@ -718,6 +831,12 @@ CREATE TABLE recurring_charges(
     }
     for (final charge in recurring) {
       await database.insert('recurring_charges', charge);
+    }
+    if (includePreorders != null) {
+      await database.insert('ledger_preferences', <String, Object?>{
+        'id': 1,
+        'include_preorders': includePreorders ? 1 : 0,
+      });
     }
   } finally {
     await database.close();

@@ -1479,6 +1479,280 @@ void main() {
       expect(tester.takeException(), isNull);
     }, brightness: brightness);
   }
+
+  _flowTest('applies, follows, and remembers the Halo theme across routes', (
+    app,
+  ) async {
+    final tester = app.tester;
+    void setBrightness(Brightness value) {
+      tester.platformDispatcher.platformBrightnessTestValue = value;
+    }
+
+    Future<void> expectPaper(Color paper) async {
+      await tester.pumpAndSettle();
+      expect(_visiblePaper(tester), paper);
+    }
+
+    Future<void> openSettings() async {
+      await app.tap('Réglages');
+      expect(find.bySemanticsLabel(_themeGroupLabel), findsOneWidget);
+    }
+
+    Future<void> expectRoutes(Color paper) async {
+      await app.tap('Retour');
+      expect(find.text('Décembre 2026'), findsOneWidget);
+      expect(_visiblePaper(tester), paper);
+      expect(
+        Focus.of(tester.element(find.text('Réglages'))).hasPrimaryFocus,
+        isTrue,
+      );
+
+      await app.tap('Ajouter une dépense');
+      expect(find.text('Type de dépense'), findsOneWidget);
+      expect(_visiblePaper(tester), paper);
+      await app.tap('Retour');
+
+      await app.tap('Café');
+      expect(find.text('Café'), findsWidgets);
+      expect(_visiblePaper(tester), paper);
+      await app.tap('Modifier');
+      expect(find.text('Modifier la fiche'), findsOneWidget);
+      expect(_visiblePaper(tester), paper);
+      await app.tap('Retour');
+      await app.tap('Retour');
+      expect(find.text('Décembre 2026'), findsOneWidget);
+    }
+
+    expect(_visiblePaper(tester), HaloColors.light.paper);
+    await openSettings();
+    expect(_checkedState(tester, 'Système'), CheckedState.isTrue);
+    expect(_checkedState(tester, 'Clair'), CheckedState.isFalse);
+    expect(_checkedState(tester, 'Sombre'), CheckedState.isFalse);
+    expect(find.text(_themeHelp), findsOneWidget);
+    expect(_visiblePaper(tester), HaloColors.light.paper);
+    expect(
+      await tester.runAsync(() => app.store.readThemeMode()),
+      ThemeMode.system,
+    );
+
+    setBrightness(Brightness.dark);
+    await expectPaper(HaloColors.dark.paper);
+    expect(_checkedState(tester, 'Système'), CheckedState.isTrue);
+    setBrightness(Brightness.light);
+    await expectPaper(HaloColors.light.paper);
+    expect(_checkedState(tester, 'Système'), CheckedState.isTrue);
+    expect(
+      await tester.runAsync(() => app.store.readThemeMode()),
+      ThemeMode.system,
+    );
+
+    await app.tap('Sombre');
+    expect(_checkedState(tester, 'Sombre'), CheckedState.isTrue);
+    expect(_visiblePaper(tester), HaloColors.dark.paper);
+    await _waitForThemeCommit(app, ThemeMode.dark);
+
+    setBrightness(Brightness.dark);
+    await expectPaper(HaloColors.dark.paper);
+    setBrightness(Brightness.light);
+    await expectPaper(HaloColors.dark.paper);
+    expect(_checkedState(tester, 'Sombre'), CheckedState.isTrue);
+    await expectRoutes(HaloColors.dark.paper);
+
+    await app.relaunch();
+    expect(_visiblePaper(tester), HaloColors.dark.paper);
+    await openSettings();
+    expect(_checkedState(tester, 'Sombre'), CheckedState.isTrue);
+
+    setBrightness(Brightness.dark);
+    await expectPaper(HaloColors.dark.paper);
+
+    await app.tap('Clair');
+    expect(_checkedState(tester, 'Clair'), CheckedState.isTrue);
+    expect(_visiblePaper(tester), HaloColors.light.paper);
+    await _waitForThemeCommit(app, ThemeMode.light);
+
+    setBrightness(Brightness.light);
+    await expectPaper(HaloColors.light.paper);
+    setBrightness(Brightness.dark);
+    await expectPaper(HaloColors.light.paper);
+    expect(_checkedState(tester, 'Clair'), CheckedState.isTrue);
+    await expectRoutes(HaloColors.light.paper);
+
+    await app.relaunch();
+    expect(_visiblePaper(tester), HaloColors.light.paper);
+    await openSettings();
+    expect(_checkedState(tester, 'Clair'), CheckedState.isTrue);
+
+    setBrightness(Brightness.light);
+    await expectPaper(HaloColors.light.paper);
+
+    await app.tap('Système');
+    expect(_checkedState(tester, 'Système'), CheckedState.isTrue);
+    expect(_visiblePaper(tester), HaloColors.light.paper);
+    await _waitForThemeCommit(app, ThemeMode.system);
+
+    await app.tap('Retour');
+    await app.tap('Café');
+    await app.tap('Modifier');
+    expect(find.text('Modifier la fiche'), findsOneWidget);
+    final name = app.editName;
+    await tester.tap(name);
+    await tester.pumpAndSettle();
+    await tester.enterText(name, 'Brouillon');
+    await tester.pumpAndSettle();
+    expect(tester.widget<EditableText>(name).controller.text, 'Brouillon');
+    expect(tester.widget<EditableText>(name).focusNode.hasPrimaryFocus, isTrue);
+    expect(_visiblePaper(tester), HaloColors.light.paper);
+
+    setBrightness(Brightness.dark);
+    await tester.pumpAndSettle();
+    expect(_visiblePaper(tester), HaloColors.dark.paper);
+    expect(tester.widget<EditableText>(name).controller.text, 'Brouillon');
+    expect(tester.widget<EditableText>(name).focusNode.hasPrimaryFocus, isTrue);
+
+    await app.relaunch();
+    expect(_visiblePaper(tester), HaloColors.dark.paper);
+    await openSettings();
+    expect(_checkedState(tester, 'Système'), CheckedState.isTrue);
+    setBrightness(Brightness.light);
+    await expectPaper(HaloColors.light.paper);
+    expect(_checkedState(tester, 'Système'), CheckedState.isTrue);
+  }, seed: _seedDecemberPayments);
+
+  _flowTest('keeps the theme optimistic, then rolls back a failed write', (
+    app,
+  ) async {
+    final tester = app.tester;
+    const errorText = 'Impossible d’enregistrer la préférence.';
+    final clair = find.text('Clair');
+    final sombre = find.text('Sombre');
+
+    await app.tap('Réglages');
+    await app.tap('Clair');
+    await _waitForThemeCommit(app, ThemeMode.light);
+    for (var tab = 0; tab < 8; tab++) {
+      if (Focus.of(tester.element(clair)).hasPrimaryFocus) break;
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+    }
+    expect(Focus.of(tester.element(clair)).hasPrimaryFocus, isTrue);
+
+    await app.whileWritesBlocked(() async {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      expect(_checkedState(tester, 'Sombre'), CheckedState.isTrue);
+      expect(_visiblePaper(tester), HaloColors.dark.paper);
+      expect(
+        Focus.of(tester.element(sombre)).hasPrimaryFocus,
+        isTrue,
+      );
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      expect(_checkedState(tester, 'Sombre'), CheckedState.isTrue);
+      expect(_checkedState(tester, 'Système'), CheckedState.isFalse);
+      expect(
+        Focus.of(tester.element(sombre)).hasPrimaryFocus,
+        isTrue,
+      );
+
+      await app.tap('Retour');
+      expect(find.text('Préférences'), findsOneWidget);
+      expect(find.text('Décembre 2026'), findsNothing);
+      expect(_visiblePaper(tester), HaloColors.dark.paper);
+
+      expect(await tester.binding.handlePopRoute(), isTrue);
+      await tester.pumpAndSettle();
+      expect(find.text('Préférences'), findsOneWidget);
+      expect(_checkedState(tester, 'Sombre'), CheckedState.isTrue);
+    });
+
+    await _waitForThemeCommit(app, ThemeMode.dark);
+    expect(_checkedState(tester, 'Sombre'), CheckedState.isTrue);
+    expect(_visiblePaper(tester), HaloColors.dark.paper);
+    expect(
+      await tester.runAsync(() => app.store.readThemeMode()),
+      ThemeMode.dark,
+    );
+
+    await app.execute('''
+      CREATE TRIGGER reject_test_theme BEFORE INSERT ON appearance_preferences
+      BEGIN SELECT RAISE(ABORT, 'test rejection'); END
+    ''');
+    for (var tab = 0; tab < 8; tab++) {
+      if (Focus.of(tester.element(sombre)).hasPrimaryFocus) break;
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+    }
+    expect(Focus.of(tester.element(sombre)).hasPrimaryFocus, isTrue);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await app.waitFor(find.text(errorText));
+    await tester.pumpAndSettle();
+    expect(find.text(errorText).hitTestable(), findsOneWidget);
+    expect(
+      tester.getSemantics(find.text(errorText)).flagsCollection.isLiveRegion,
+      isTrue,
+    );
+    expect(_checkedState(tester, 'Sombre'), CheckedState.isTrue);
+    expect(_visiblePaper(tester), HaloColors.dark.paper);
+    expect(Focus.of(tester.element(sombre)).hasPrimaryFocus, isTrue);
+    expect(
+      await tester.runAsync(() => app.store.readThemeMode()),
+      ThemeMode.dark,
+    );
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    expect(
+      Focus.of(tester.element(find.text(_includePreordersLabel)))
+          .hasPrimaryFocus,
+      isTrue,
+    );
+
+    await app.execute('DROP TRIGGER reject_test_theme');
+    await app.tap('Clair');
+    await _waitForThemeCommit(app, ThemeMode.light);
+    expect(find.text(errorText), findsNothing);
+    expect(_checkedState(tester, 'Clair'), CheckedState.isTrue);
+    expect(_visiblePaper(tester), HaloColors.light.paper);
+    expect(
+      await tester.runAsync(() => app.store.readThemeMode()),
+      ThemeMode.light,
+    );
+
+    tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
+    await app.relaunch();
+    expect(_visiblePaper(tester), HaloColors.light.paper);
+    await app.tap('Réglages');
+    expect(_checkedState(tester, 'Clair'), CheckedState.isTrue);
+  }, seed: _seedDecemberPayments);
+}
+
+const _themeGroupLabel = 'Thème';
+const _themeHelp = 'Suivre le système ou forcer un mode.';
+
+Finder _themeChoice(ThemeMode mode) => find.byWidgetPredicate(
+  (widget) => widget is RawRadio<ThemeMode> && widget.value == mode,
+);
+
+CheckedState _checkedState(WidgetTester tester, String label) =>
+    tester.getSemantics(find.bySemanticsLabel(label)).flagsCollection.isChecked;
+
+Color _visiblePaper(WidgetTester tester) {
+  final scaffolds = tester.widgetList<Scaffold>(find.byType(Scaffold));
+  expect(scaffolds, isNotEmpty);
+  return scaffolds.last.backgroundColor!;
+}
+
+Future<void> _waitForThemeCommit(_Flow app, ThemeMode mode) async {
+  final radio = _themeChoice(mode);
+  for (var frame = 0; frame < 180; frame++) {
+    if (radio.hitTestable().evaluate().isNotEmpty) return;
+    await app.tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await app.tester.pump(const Duration(milliseconds: 16));
+  }
+  fail('The ${mode.name} theme write did not complete.');
 }
 
 Future<void> _seedDecemberPreorders(PaymentStore store) async {

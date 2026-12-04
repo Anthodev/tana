@@ -25,6 +25,7 @@ class PaymentsHomePage extends StatefulWidget {
     this.now = DateTime.now,
     required this.onAddPayment,
     required this.onOpenExpense,
+    required this.onThemeLoaded,
     required this.onOpenSettings,
   });
 
@@ -46,7 +47,11 @@ class PaymentsHomePage extends StatefulWidget {
   )
   onOpenExpense;
 
+  /// Reports the persisted theme mode before the Home actions are enabled.
+  final ValueChanged<ThemeMode> onThemeLoaded;
+
   final Future<void> Function(
+    PaymentStore store,
     bool includePreorders,
     Future<void> Function(bool include) onCommit,
   )
@@ -168,6 +173,9 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
         if (!mounted) return;
         final include = await opened.readIncludePreorders();
         if (!mounted) return;
+        final themeMode = await opened.readThemeMode();
+        if (!mounted) return;
+        widget.onThemeLoaded(themeMode);
         setState(() {
           _store = opened;
           _includePreorders = include;
@@ -331,7 +339,7 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
     _settingsOpen = true;
     _restoreSettingsFocus = true;
     try {
-      await widget.onOpenSettings(_includePreorders, (include) async {
+      await widget.onOpenSettings(store, _includePreorders, (include) async {
         await store.setIncludePreorders(include);
         if (mounted) setState(() => _includePreorders = include);
       });

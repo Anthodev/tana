@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart' show ValueNotifier;
+import 'package:material_ui/material_ui.dart' hide ValueNotifier;
 import 'package:sqflite/sqflite.dart' as sqflite;
 
 import 'halo/halo.dart';
@@ -24,29 +25,51 @@ Future<PaymentStore> _openPaymentStore() async {
   );
 }
 
-class MainApp extends StatelessWidget {
+class MainApp extends StatefulWidget {
   const MainApp({super.key, required this.openStore, this.now = DateTime.now});
 
   final PaymentStoreOpener openStore;
   final DateTime Function() now;
 
   @override
+  State<MainApp> createState() => _MainAppState();
+}
+
+class _MainAppState extends State<MainApp> {
+  final ValueNotifier<ThemeMode> _themeMode = ValueNotifier<ThemeMode>(
+    ThemeMode.system,
+  );
+
+  @override
+  void dispose() {
+    _themeMode.dispose();
+    super.dispose();
+  }
+
+  Future<void> _commitTheme(PaymentStore store, ThemeMode mode) async {
+    final previous = _themeMode.value;
+    _themeMode.value = mode;
+    try {
+      await store.setThemeMode(mode);
+    } catch (_) {
+      if (mounted) {
+        _themeMode.value = previous;
+      }
+      rethrow;
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'tana',
-      locale: const Locale('fr', 'FR'),
-      supportedLocales: const [Locale('fr', 'FR')],
-      localizationsDelegates: GlobalMaterialLocalizations.delegates,
-      theme: HaloTheme.light,
-      darkTheme: HaloTheme.dark,
-      themeMode: ThemeMode.system,
-      home: Builder(
+    return ValueListenableBuilder<ThemeMode>(
+      valueListenable: _themeMode,
+      child: Builder(
         builder: (context) => PaymentsHomePage(
-          openStore: openStore,
-          now: now,
+          openStore: widget.openStore,
+          now: widget.now,
           onAddPayment: (store) => Navigator.of(context).push<bool>(
             MaterialPageRoute<bool>(
-              builder: (_) => AddPaymentPage(store: store, now: now),
+              builder: (_) => AddPaymentPage(store: store, now: widget.now),
             ),
           ),
           onOpenExpense: (store, expense, onChanged) async {
@@ -56,7 +79,7 @@ class MainApp extends StatelessWidget {
                   Payment() => PaymentDetailPage(
                     payment: expense,
                     store: store,
-                    now: now,
+                    now: widget.now,
                     onChanged: onChanged,
                   ),
                   RecurringOccurrence() => RecurringChargeDetailPage(
@@ -66,16 +89,30 @@ class MainApp extends StatelessWidget {
               ),
             );
           },
-          onOpenSettings: (includePreorders, onCommit) =>
+          onThemeLoaded: (mode) => _themeMode.value = mode,
+          onOpenSettings: (store, includePreorders, onCommit) =>
               Navigator.of(context).push<void>(
                 MaterialPageRoute<void>(
                   builder: (_) => SettingsPage(
                     includePreorders: includePreorders,
+                    themeMode: _themeMode,
                     onCommit: onCommit,
+                    onThemeCommit: (mode) => _commitTheme(store, mode),
                   ),
                 ),
               ),
         ),
+      ),
+      builder: (context, themeMode, child) => MaterialApp(
+        title: 'tana',
+        locale: const Locale('fr', 'FR'),
+        supportedLocales: const [Locale('fr', 'FR')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        theme: HaloTheme.light,
+        darkTheme: HaloTheme.dark,
+        themeMode: themeMode,
+        themeAnimationDuration: Duration.zero,
+        home: child,
       ),
     );
   }
