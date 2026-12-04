@@ -10,6 +10,7 @@ import 'package:tana/payments/payment.dart';
 import 'package:tana/payments/payment_format.dart';
 import 'package:tana/payments/payment_store.dart';
 import 'package:tana/payments/payments_home.dart';
+import 'package:tana/payments/recurrence.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -87,13 +88,13 @@ void main() {
   Widget buildApp({
     required Future<PaymentStore> Function() openStore,
     required DateTime Function() now,
-    Future<Payment?> Function(PaymentStore store)? onAddPayment,
+    Future<bool?> Function(PaymentStore store)? onAddPayment,
     Future<void> Function(
       PaymentStore store,
-      Payment payment,
+      LedgerExpense expense,
       Future<void> Function() onChanged,
     )?
-    onOpenPayment,
+    onOpenExpense,
     ThemeMode themeMode = ThemeMode.light,
   }) {
     return MaterialApp(
@@ -107,7 +108,7 @@ void main() {
         openStore: openStore,
         now: now,
         onAddPayment: onAddPayment ?? (_) async => null,
-        onOpenPayment: onOpenPayment ?? (_, _, _) async {},
+        onOpenExpense: onOpenExpense ?? (_, _, _) async {},
       ),
     );
   }
@@ -204,15 +205,15 @@ void main() {
       );
     });
 
-    Payment? openedPayment;
+    LedgerExpense? openedExpense;
     var openCount = 0;
     final pendingOpen = Completer<void>();
     await tester.pumpWidget(
       buildApp(
         openStore: () async => store!,
         now: () => DateTime(2026, 12, 12),
-        onOpenPayment: (store, payment, onChanged) {
-          openedPayment = payment;
+        onOpenExpense: (store, expense, onChanged) {
+          openedExpense = expense;
           openCount++;
           return pendingOpen.future;
         },
@@ -237,9 +238,9 @@ void main() {
     await tester.pump();
 
     expect(openCount, 1);
-    expect(openedPayment?.name, 'Café');
-    expect(openedPayment?.amountCents, 1250);
-    expect(openedPayment?.paidOn, DateTime.utc(2026, 12, 12));
+    expect(openedExpense?.name, 'Café');
+    expect(openedExpense?.amountCents, 1250);
+    expect(openedExpense?.date, DateTime.utc(2026, 12, 12));
 
     // A second tap while the detail route is still open must not open it again.
     await tester.tap(find.text('Café'));
@@ -262,7 +263,7 @@ void main() {
     setSurface(tester, const Size(390, 844));
     await openTestStore(tester);
 
-    final addResult = Completer<Payment>();
+    final addResult = Completer<bool?>();
     PaymentStore? addStore;
     await tester.pumpWidget(
       buildApp(
@@ -281,15 +282,14 @@ void main() {
     await tester.pump();
     expect(addStore, same(store));
 
-    Payment? inserted;
     await tester.runAsync(() async {
-      inserted = await store!.addPayment(
+      await store!.addPayment(
         name: 'Café',
         amountCents: 1250,
         paidOn: DateTime(2026, 12, 12),
       );
     });
-    addResult.complete(inserted);
+    addResult.complete(true);
     await pumpUntilIdle(tester);
 
     expect(find.text('Café'), findsOneWidget);
@@ -307,7 +307,7 @@ void main() {
     setSurface(tester, const Size(390, 844));
     await openTestStore(tester);
 
-    final addResult = Completer<Payment?>();
+    final addResult = Completer<bool?>();
     await tester.pumpWidget(
       buildApp(
         openStore: () async => store!,
@@ -407,7 +407,7 @@ void main() {
     final gate = _ReadGate();
     await openGatedStore(tester, gate);
 
-    final addResult = Completer<Payment>();
+    final addResult = Completer<bool?>();
     await tester.pumpWidget(
       buildApp(
         openStore: () async => store!,
@@ -422,118 +422,120 @@ void main() {
     await tester.pump();
 
     // Resume starts a read that snapshots the still-empty month and stays
-    // pending while the payment is committed.
+    // pending while the subscription is committed.
     gate.hold = true;
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await pumpUntilCaptures(tester, gate, 1);
 
-    Payment? inserted;
     await tester.runAsync(() async {
-      inserted = await store!.addPayment(
-        name: 'Café',
+      await store!.addRecurringCharge(
+        kind: RecurringKind.subscription,
+        name: 'Netflix',
         amountCents: 1250,
-        paidOn: DateTime(2026, 12, 12),
+        cadence: RecurrenceCadence.monthly,
+        firstChargeOn: DateTime(2026, 12, 12),
       );
     });
-    addResult.complete(inserted);
+    addResult.complete(true);
     await tester.pump();
     await pumpUntilCaptures(tester, gate, 2);
 
-    // Release the newest post-insert refresh (B) first: it applies fresh rows.
+    // Release the newest post-save refresh (B) first: it applies fresh rows.
     expect(gate.releaseAt(1), isTrue);
     await pumpUntilIdle(tester);
-    expect(find.text('Café'), findsOneWidget);
+    expect(find.text('Netflix'), findsOneWidget);
     expect(find.text('12,50\u00a0€'), findsNWidgets(2));
 
     // The stale resume snapshot (A) completing late must not revert the saved
     // state.
     expect(gate.releaseAt(0), isTrue);
     await pumpUntilIdle(tester);
-    expect(find.text('Café'), findsOneWidget);
+    expect(find.text('Netflix'), findsOneWidget);
     expect(find.text('12,50\u00a0€'), findsNWidgets(2));
 
     await disposeApp(tester);
   });
 
-  testWidgets('a committed detail write hides stale rows until its read lands', (
-    tester,
-  ) async {
-    setSurface(tester, const Size(390, 844));
-    final gate = _ReadGate();
-    await openGatedStore(tester, gate);
+  testWidgets(
+    'a committed detail write hides stale rows until its read lands',
+    (tester) async {
+      setSurface(tester, const Size(390, 844));
+      final gate = _ReadGate();
+      await openGatedStore(tester, gate);
 
-    late Payment seeded;
-    await tester.runAsync(() async {
-      seeded = await store!.addPayment(
-        name: 'Café',
-        amountCents: 1250,
-        paidOn: DateTime(2026, 12, 12),
+      late Payment seeded;
+      await tester.runAsync(() async {
+        seeded = await store!.addPayment(
+          name: 'Café',
+          amountCents: 1250,
+          paidOn: DateTime(2026, 12, 12),
+        );
+      });
+
+      Future<void> Function()? onChanged;
+      final detailOpen = Completer<void>();
+      await tester.pumpWidget(
+        buildApp(
+          openStore: () async => store!,
+          now: () => DateTime(2026, 12, 12),
+          onOpenExpense: (openedStore, expense, changed) {
+            onChanged = changed;
+            return detailOpen.future;
+          },
+        ),
       );
-    });
+      await pumpUntilIdle(tester);
+      expect(find.text('Café'), findsOneWidget);
+      expect(find.text('12,50\u00a0€'), findsNWidgets(2));
 
-    Future<void> Function()? onChanged;
-    final detailOpen = Completer<void>();
-    await tester.pumpWidget(
-      buildApp(
-        openStore: () async => store!,
-        now: () => DateTime(2026, 12, 12),
-        onOpenPayment: (openedStore, payment, changed) {
-          onChanged = changed;
-          return detailOpen.future;
-        },
-      ),
-    );
-    await pumpUntilIdle(tester);
-    expect(find.text('Café'), findsOneWidget);
-    expect(find.text('12,50\u00a0€'), findsNWidgets(2));
+      // A resume read snapshots the pre-edit month and stays pending.
+      gate.hold = true;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await pumpUntilCaptures(tester, gate, 1);
 
-    // A resume read snapshots the pre-edit month and stays pending.
-    gate.hold = true;
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await pumpUntilCaptures(tester, gate, 1);
+      await tester.tap(find.text('Café'));
+      await tester.pump();
 
-    await tester.tap(find.text('Café'));
-    await tester.pump();
+      await tester.runAsync(() async {
+        await store!.updatePayment(
+          id: seeded.id,
+          name: 'Café',
+          amountCents: 1525,
+          paidOn: DateTime(2026, 12, 12),
+        );
+      });
 
-    await tester.runAsync(() async {
-      await store!.updatePayment(
-        id: seeded.id,
-        name: 'Café',
-        amountCents: 1525,
-        paidOn: DateTime(2026, 12, 12),
-      );
-    });
+      unawaited(onChanged!());
+      await pumpUntilCaptures(tester, gate, 2);
 
-    unawaited(onChanged!());
-    await pumpUntilCaptures(tester, gate, 2);
+      // Home drops the pre-edit snapshot instead of showing it while loading.
+      expect(find.text('Chargement…'), findsOneWidget);
+      expect(find.text('Café'), findsNothing);
+      expect(find.text('12,50\u00a0€'), findsNothing);
 
-    // Home drops the pre-edit snapshot instead of showing it while loading.
-    expect(find.text('Chargement…'), findsOneWidget);
-    expect(find.text('Café'), findsNothing);
-    expect(find.text('12,50\u00a0€'), findsNothing);
+      // Closing Detail while the post-write read is pending keeps them hidden.
+      detailOpen.complete();
+      await tester.pump();
+      expect(find.text('Café'), findsNothing);
+      expect(find.text('12,50\u00a0€'), findsNothing);
 
-    // Closing Detail while the post-write read is pending keeps them hidden.
-    detailOpen.complete();
-    await tester.pump();
-    expect(find.text('Café'), findsNothing);
-    expect(find.text('12,50\u00a0€'), findsNothing);
+      // The stale resume snapshot completing late cannot restore them.
+      expect(gate.releaseAt(0), isTrue);
+      await pumpUntilIdle(tester);
+      expect(find.text('Chargement…'), findsOneWidget);
+      expect(find.text('Café'), findsNothing);
+      expect(find.text('12,50\u00a0€'), findsNothing);
 
-    // The stale resume snapshot completing late cannot restore them.
-    expect(gate.releaseAt(0), isTrue);
-    await pumpUntilIdle(tester);
-    expect(find.text('Chargement…'), findsOneWidget);
-    expect(find.text('Café'), findsNothing);
-    expect(find.text('12,50\u00a0€'), findsNothing);
+      // The post-write read renders the committed rows and total.
+      expect(gate.releaseNext(), isTrue);
+      await pumpUntilIdle(tester);
+      expect(find.text('Chargement…'), findsNothing);
+      expect(find.text('Café'), findsOneWidget);
+      expect(find.text('15,25\u00a0€'), findsNWidgets(2));
 
-    // The post-write read renders the committed rows and total.
-    expect(gate.releaseNext(), isTrue);
-    await pumpUntilIdle(tester);
-    expect(find.text('Chargement…'), findsNothing);
-    expect(find.text('Café'), findsOneWidget);
-    expect(find.text('15,25\u00a0€'), findsNWidgets(2));
-
-    await disposeApp(tester);
-  });
+      await disposeApp(tester);
+    },
+  );
 
   testWidgets('keeps add unavailable during the initial read', (tester) async {
     setSurface(tester, const Size(390, 844));
@@ -837,67 +839,183 @@ void main() {
     await disposeApp(tester);
   });
 
-  testWidgets('renders the home in light theme at 320 without overflow', (
+  testWidgets('labels and opens one-off and recurring rows from the ledger', (
     tester,
   ) async {
-    setSurface(tester, const Size(320, 640));
+    setSurface(tester, const Size(390, 844));
     await openTestStore(tester);
+    final semantics = tester.ensureSemantics();
 
     await tester.runAsync(() async {
       await store!.addPayment(
         name: 'Café',
         amountCents: 1250,
-        paidOn: DateTime(2026, 12, 12),
+        paidOn: DateTime(2026, 12, 5),
       );
-    });
-
-    await tester.pumpWidget(
-      buildApp(
-        openStore: () async => store!,
-        now: () => DateTime(2026, 12, 12),
-      ),
-    );
-    await pumpUntilIdle(tester);
-
-    expect(tester.takeException(), isNull);
-    expect(find.text('Café'), findsOneWidget);
-    expect(find.text('0,00\u00a0€'), findsNothing);
-    expect(find.text('Ajouter une dépense'), findsOneWidget);
-
-    await disposeApp(tester);
-  });
-
-  testWidgets('wraps a long payment name without overflow at 320 in dark', (
-    tester,
-  ) async {
-    setSurface(tester, const Size(320, 640));
-    await openTestStore(tester);
-
-    final longName = 'A' * 80;
-    await tester.runAsync(() async {
-      await store!.addPayment(
-        name: longName,
+      await store!.addRecurringCharge(
+        kind: RecurringKind.subscription,
+        name: 'Netflix',
         amountCents: 1250,
-        paidOn: DateTime(2026, 12, 12),
+        cadence: RecurrenceCadence.monthly,
+        firstChargeOn: DateTime(2026, 11, 30),
+      );
+      await store!.addRecurringCharge(
+        kind: RecurringKind.payment,
+        name: 'Loyer',
+        amountCents: 800,
+        cadence: RecurrenceCadence.monthly,
+        firstChargeOn: DateTime(2026, 1, 31),
       );
     });
 
+    LedgerExpense? openedExpense;
+    var openCount = 0;
+    var pendingOpen = Completer<void>();
     await tester.pumpWidget(
       buildApp(
         openStore: () async => store!,
         now: () => DateTime(2026, 12, 12),
-        themeMode: ThemeMode.dark,
+        onOpenExpense: (store, expense, onChanged) {
+          openedExpense = expense;
+          openCount++;
+          return pendingOpen.future;
+        },
       ),
     );
     await pumpUntilIdle(tester);
 
-    expect(tester.takeException(), isNull);
-    expect(find.text(longName), findsOneWidget);
-    expect(find.text('12,50\u00a0€'), findsNWidgets(2));
-    expect(find.text('Ajouter une dépense'), findsOneWidget);
+    expect(find.text('Décembre 2026'), findsOneWidget);
+    expect(find.text('33,00\u00a0€'), findsOneWidget);
+    expect(find.text('Paiement'), findsNWidgets(2));
+    expect(find.text('Abonnement'), findsOneWidget);
+    expect(find.text('03'), findsOneWidget);
+    expect(find.text('5 déc.'), findsOneWidget);
+    expect(find.text('30 déc.'), findsOneWidget);
+    expect(find.text('31 déc.'), findsOneWidget);
+
+    expect(
+      find.bySemanticsLabel('30 déc., Netflix, Abonnement, 12,50\u00a0€'),
+      findsOneWidget,
+    );
+    expect(
+      find.bySemanticsLabel('31 déc., Loyer, Paiement, 8,00\u00a0€'),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.text('Netflix'));
+    await tester.pump();
+    expect(openCount, 1);
+    expect(openedExpense, isA<RecurringOccurrence>());
+    final netflix = openedExpense! as RecurringOccurrence;
+    expect(netflix.charge.kind, RecurringKind.subscription);
+    expect(netflix.charge.firstChargeOn, DateTime.utc(2026, 11, 30));
+    expect(netflix.date, DateTime.utc(2026, 12, 30));
+    pendingOpen.complete();
+    await tester.pump();
+
+    // The one-off and the subscription share ID 1 in their own tables; each
+    // row must still open its own record.
+    pendingOpen = Completer<void>();
+    await tester.tap(find.text('Café'));
+    await tester.pump();
+    expect(openCount, 2);
+    expect(openedExpense, isA<Payment>());
+    expect(openedExpense?.id, 1);
+    expect(openedExpense?.date, DateTime.utc(2026, 12, 5));
+    pendingOpen.complete();
+    await tester.pump();
+
+    pendingOpen = Completer<void>();
+    await tester.tap(find.text('Loyer'));
+    await tester.pump();
+    expect(openCount, 3);
+    expect(openedExpense, isA<RecurringOccurrence>());
+    expect(
+      (openedExpense! as RecurringOccurrence).charge.kind,
+      RecurringKind.payment,
+    );
+    pendingOpen.complete();
+    await tester.pump();
 
     await disposeApp(tester);
+    semantics.dispose();
   });
+
+  for (final size in const <Size>[Size(390, 844), Size(320, 640)]) {
+    for (final mode in const <ThemeMode>[ThemeMode.light, ThemeMode.dark]) {
+      testWidgets('keeps rows reachable at ${size.width.toInt()}x'
+          '${size.height.toInt()} in ${mode.name}', (tester) async {
+        setSurface(tester, size);
+        await openTestStore(tester);
+        final semantics = tester.ensureSemantics();
+
+        final longName = 'A' * 80;
+        await tester.runAsync(() async {
+          await store!.addPayment(
+            name: 'Café',
+            amountCents: 1250,
+            paidOn: DateTime(2026, 12, 12),
+          );
+          await store!.addRecurringCharge(
+            kind: RecurringKind.subscription,
+            name: longName,
+            amountCents: 1250,
+            cadence: RecurrenceCadence.monthly,
+            firstChargeOn: DateTime(2026, 12, 12),
+          );
+        });
+
+        LedgerExpense? openedExpense;
+        await tester.pumpWidget(
+          buildApp(
+            openStore: () async => store!,
+            now: () => DateTime(2026, 12, 12),
+            themeMode: mode,
+            onOpenExpense: (store, expense, onChanged) async {
+              openedExpense = expense;
+            },
+          ),
+        );
+        await pumpUntilIdle(tester);
+
+        expect(tester.takeException(), isNull);
+        expect(find.text(longName), findsOneWidget);
+        expect(find.text('Abonnement'), findsOneWidget);
+        expect(find.text('25,00\u00a0€'), findsOneWidget);
+
+        expect(
+          tester.getTopLeft(find.text('Café')).dy,
+          lessThan(tester.getTopLeft(find.text(longName)).dy),
+        );
+
+        final row = find.bySemanticsLabel(
+          '12 déc., $longName, Abonnement, 12,50\u00a0€',
+        );
+        expect(row, findsOneWidget);
+        expect(tester.getSize(row).height, greaterThanOrEqualTo(44));
+
+        await tester.ensureVisible(find.text('Ajouter une dépense'));
+        await pumpUntilIdle(tester);
+        expect(
+          tester.getBottomRight(find.text('Ajouter une dépense')).dy,
+          lessThanOrEqualTo(size.height),
+        );
+
+        await tester.ensureVisible(find.text(longName));
+        await pumpUntilIdle(tester);
+        await tester.tap(find.text(longName));
+        await tester.pump();
+        expect(openedExpense, isA<RecurringOccurrence>());
+        expect(
+          (openedExpense! as RecurringOccurrence).charge.kind,
+          RecurringKind.subscription,
+        );
+
+        await disposeApp(tester);
+        semantics.dispose();
+      });
+    }
+  }
 }
 
 /// Holds completed reads so a test can order their completions deterministically.
@@ -1024,19 +1142,25 @@ class _GatedDatabase implements Database {
     String? orderBy,
     int? limit,
     int? offset,
-  }) async {
-    final rows = await _inner.query(
-      table,
-      distinct: distinct,
-      columns: columns,
-      where: where,
-      whereArgs: whereArgs,
-      groupBy: groupBy,
-      having: having,
-      orderBy: orderBy,
-      limit: limit,
-      offset: offset,
-    );
+  }) => _inner.query(
+    table,
+    distinct: distinct,
+    columns: columns,
+    where: where,
+    whereArgs: whereArgs,
+    groupBy: groupBy,
+    having: having,
+    orderBy: orderBy,
+    limit: limit,
+    offset: offset,
+  );
+
+  @override
+  Future<List<Map<String, Object?>>> rawQuery(
+    String sql, [
+    List<Object?>? arguments,
+  ]) async {
+    final rows = await _inner.rawQuery(sql, arguments);
     await _gate.afterQuery();
     return rows;
   }

@@ -57,9 +57,9 @@ class _EditPaymentPageState extends State<EditPaymentPage> {
 
   Future<void> _pickDate() async {
     if (_saving || ModalRoute.of(context)?.isCurrent != true) return;
-    final date = await pickPaymentDate(
+    final date = await pickEntryDate(
       context,
-      paidOn: _date,
+      selectedOn: _date,
       now: widget.now(),
     );
     if (date != null && mounted) setState(() => _date = date);

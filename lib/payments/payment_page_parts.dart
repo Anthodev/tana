@@ -4,14 +4,15 @@ import '../halo/halo.dart';
 
 const String paymentRecurrenceLabel = 'Récurrence';
 const String paymentDateLabel = 'Date du paiement';
+const String firstChargeDateLabel = 'Date du premier prélèvement';
 
-Future<DateTime?> pickPaymentDate(
+Future<DateTime?> pickEntryDate(
   BuildContext context, {
-  required DateTime paidOn,
+  required DateTime selectedOn,
   required DateTime now,
 }) => showDatePicker(
   context: context,
-  initialDate: DateUtils.dateOnly(paidOn),
+  initialDate: DateUtils.dateOnly(selectedOn),
   firstDate: DateTime(1),
   lastDate: DateTime(9999, 12, 31),
   currentDate: now,
@@ -72,7 +73,10 @@ class PaymentHeading extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final heading = Semantics(header: true, child: HaloScreenTitle(text: title));
+    final heading = Semantics(
+      header: true,
+      child: HaloScreenTitle(text: title),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -132,7 +136,10 @@ class PaymentProperty extends StatelessWidget {
       children: [
         Expanded(
           flex: 2,
-          child: Text(label, style: TextStyle(color: colors.soft, fontSize: 14)),
+          child: Text(
+            label,
+            style: TextStyle(color: colors.soft, fontSize: 14),
+          ),
         ),
         const SizedBox(width: 12),
         Expanded(
@@ -151,7 +158,11 @@ class PaymentProperty extends StatelessWidget {
         if (onPressed != null) ...[
           const SizedBox(width: 8),
           ExcludeSemantics(
-            child: Icon(Icons.edit_calendar_outlined, size: 18, color: colors.dateInk),
+            child: Icon(
+              Icons.edit_calendar_outlined,
+              size: 18,
+              color: colors.dateInk,
+            ),
           ),
         ],
       ],

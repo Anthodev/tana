@@ -34,7 +34,7 @@ void main() {
 
     await app.tap('Ajouter une dépense');
     expect(find.text('Étape 01 · Type'), findsOneWidget);
-    expect(find.text('Abonnement'), findsNothing);
+    expect(find.text('Abonnement'), findsOneWidget);
     final title = tester.element(find.text('Type de dépense'));
     expect(Focus.of(title).hasPrimaryFocus, isTrue);
     await app.tap('Paiement');
@@ -77,8 +77,9 @@ void main() {
     expect(app.input.controller.text, '12,50');
     await app.submitField();
     expect(find.text('Étape 04 · Récurrence'), findsOneWidget);
-    expect(find.text('Tous les mois'), findsNothing);
-    expect(find.text('Tous les ans'), findsNothing);
+    expect(find.text('Une seule fois'), findsOneWidget);
+    expect(find.text('Tous les mois'), findsOneWidget);
+    expect(find.text('Tous les ans'), findsOneWidget);
     await app.systemBack();
     expect(find.text('Étape 03 · Montant'), findsOneWidget);
     expect(app.input.controller.text, '12,50');
@@ -99,7 +100,9 @@ void main() {
       previousRowTop = top;
     }
     await app.tap('Date du paiement');
-    final picker = tester.widget<DatePickerDialog>(find.byType(DatePickerDialog));
+    final picker = tester.widget<DatePickerDialog>(
+      find.byType(DatePickerDialog),
+    );
     expect(picker.firstDate, DateTime(1));
     expect(picker.lastDate, DateTime(9999, 12, 31));
     expect(picker.currentDate, DateTime(2026, 12, 12));
@@ -200,7 +203,7 @@ void main() {
     final january = await app.tester.runAsync(
       () => app.store.readMonth(DateTime(2027, 1)),
     );
-    expect(january?.payments.single.name, 'Train');
+    expect(january?.expenses.single.name, 'Train');
     expect(january?.totalCents, BigInt.from(800));
 
     final binding = app.tester.binding;
@@ -643,6 +646,453 @@ void main() {
     expect(find.text('8,00\u00a0€'), findsNWidgets(2));
   }, seed: _seedDecemberPayments);
 
+  _flowTest(
+    'saves a known monthly subscription due this month and reopens it',
+    (app) async {
+      final tester = app.tester;
+      expect(find.text('Février 2027'), findsOneWidget);
+      expect(find.text('0,00\u00a0€'), findsWidgets);
+
+      await app.tap('Ajouter une dépense');
+      await app.tap('Abonnement');
+      expect(find.text('Étape 02 · Service'), findsOneWidget);
+      for (final label in ['Autre', 'Netflix', 'Spotify', 'YouTube Premium']) {
+        expect(find.text(label), findsOneWidget);
+      }
+      await app.tap('Netflix');
+      expect(find.text('Étape 03 · Montant'), findsOneWidget);
+      expect(find.text('Nom de la dépense'), findsNothing);
+      expect(app.input.focusNode.hasFocus, isTrue);
+      expect(
+        app.input.keyboardType,
+        const TextInputType.numberWithOptions(decimal: true),
+      );
+      expect(tester.testTextInput.isVisible, isTrue);
+
+      await app.enter('12,50');
+      await app.tap('Retour');
+      expect(find.text('Étape 02 · Service'), findsOneWidget);
+      await app.tap('Netflix');
+      expect(find.text('Étape 03 · Montant'), findsOneWidget);
+      expect(app.input.controller.text, '12,50');
+      expect(app.input.focusNode.hasPrimaryFocus, isTrue);
+
+      await app.tap('Suivant');
+      expect(find.text('Étape 04 · Récurrence'), findsOneWidget);
+      expect(find.text('Une seule fois'), findsNothing);
+      expect(find.text('Tous les mois'), findsOneWidget);
+      expect(find.text('Tous les ans'), findsOneWidget);
+      await app.tap('Tous les mois');
+
+      expect(find.text('Étape 05 · Date'), findsOneWidget);
+      expect(find.text('Date du premier prélèvement'), findsOneWidget);
+      expect(find.text('12 février 2027'), findsOneWidget);
+      await app.tap('Date');
+      final picker = tester.widget<DatePickerDialog>(
+        find.byType(DatePickerDialog),
+      );
+      expect(picker.firstDate, DateTime(1));
+      expect(picker.lastDate, DateTime(9999, 12, 31));
+      expect(picker.currentDate, DateTime(2027, 2, 12));
+      expect(picker.initialDate, picker.currentDate);
+      await app.chooseDate(monthTooltip: 'Mois précédent', day: '31');
+      expect(find.text('31 janvier 2027'), findsOneWidget);
+
+      await app.tap('Retour');
+      expect(find.text('Étape 04 · Récurrence'), findsOneWidget);
+      await app.tap('Tous les mois');
+      expect(find.text('Étape 05 · Date'), findsOneWidget);
+      expect(find.text('31 janvier 2027'), findsOneWidget);
+      await app.tap('Date');
+      await app.tap('Annuler');
+      expect(find.byType(DatePickerDialog), findsNothing);
+      expect(find.text('31 janvier 2027'), findsOneWidget);
+
+      await app.tap('Suivant');
+      expect(find.text('Étape 06 · Récapitulatif'), findsOneWidget);
+      var previousRowTop = 0.0;
+      for (final label in ['Type', 'Nom', 'Montant', 'Récurrence']) {
+        final top = tester.getTopLeft(find.text(label)).dy;
+        expect(top, greaterThan(previousRowTop));
+        previousRowTop = top;
+      }
+      expect(find.text('Abonnement'), findsOneWidget);
+      expect(find.text('Netflix'), findsWidgets);
+      expect(find.text('Mensuelle'), findsOneWidget);
+      expect(find.text('31 janvier 2027'), findsOneWidget);
+      await app.tap('31 janvier 2027');
+      expect(find.byType(DatePickerDialog), findsNothing);
+      expect(find.text('31 janvier 2027'), findsOneWidget);
+
+      await app.save();
+      await app.waitFor(find.text('Netflix'));
+      await tester.pumpAndSettle();
+      expect(find.text('Février 2027'), findsOneWidget);
+      expect(find.textContaining('28 févr'), findsOneWidget);
+      expect(find.text('12,50\u00a0€'), findsNWidgets(2));
+
+      await app.tap('Netflix');
+      for (final label in [
+        'Retour',
+        'Abonnement',
+        'Netflix',
+        '12,50\u00a0€',
+        'Récurrence',
+        'Mensuelle',
+        'Date du premier prélèvement',
+        '31 janvier 2027',
+        'Échéance ce mois-ci',
+        '28 février 2027',
+      ]) {
+        expect(find.text(label), findsOneWidget);
+      }
+      expect(find.text('Modifier'), findsNothing);
+      expect(find.text(_deleteLabel), findsNothing);
+      await app.systemBack();
+
+      await app.relaunch();
+      expect(find.text('Février 2027'), findsOneWidget);
+      expect(find.text('Netflix'), findsOneWidget);
+      expect(find.text('12,50\u00a0€'), findsNWidgets(2));
+      await app.tap('Netflix');
+      expect(find.text('Abonnement'), findsOneWidget);
+      expect(find.text('31 janvier 2027'), findsOneWidget);
+      expect(find.text('28 février 2027'), findsOneWidget);
+      expect(find.text('Modifier'), findsNothing);
+    },
+    initialNow: () => DateTime(2027, 2, 12),
+  );
+
+  _flowTest('saves a custom yearly subscription that starts next month', (
+    app,
+  ) async {
+    final tester = app.tester;
+    await app.tap('Ajouter une dépense');
+    await app.tap('Abonnement');
+    await app.tap('Autre');
+    expect(find.text('Étape 03 · Nom'), findsOneWidget);
+    expect(find.text('Nom du service'), findsOneWidget);
+    expect(app.input.focusNode.hasFocus, isTrue);
+    expect(tester.testTextInput.isVisible, isTrue);
+    await app.enter('   ');
+    await app.submitField();
+    expect(find.text('Indiquez un nom.'), findsOneWidget);
+    expect(find.text('Étape 03 · Nom'), findsOneWidget);
+    await app.enter('Salle de sport');
+    await app.tap('Suivant');
+    expect(find.text('Étape 04 · Montant'), findsOneWidget);
+    await app.enter('1,234');
+    await app.submitField();
+    expect(find.text('Indiquez un montant supérieur à zéro.'), findsOneWidget);
+    await app.enter('45,00');
+    await app.tap('Suivant');
+    expect(find.text('Étape 05 · Récurrence'), findsOneWidget);
+    expect(find.text('Une seule fois'), findsNothing);
+    await app.tap('Tous les ans');
+    expect(find.text('Étape 06 · Date'), findsOneWidget);
+    await app.tap('Date');
+    await app.chooseDate(monthTooltip: 'Mois suivant', day: '1');
+    expect(find.text('1 mars 2027'), findsOneWidget);
+    await app.tap('Suivant');
+    expect(find.text('Étape 07 · Récapitulatif'), findsOneWidget);
+    expect(find.text('Annuelle'), findsOneWidget);
+
+    await app.save();
+    await tester.pumpAndSettle();
+    expect(find.text('Fiche enregistrée.'), findsOneWidget);
+    expect(find.text('Février 2027'), findsOneWidget);
+    expect(find.text('Salle de sport'), findsNothing);
+    expect(find.text('0,00\u00a0€'), findsWidgets);
+
+    final binding = tester.binding;
+    for (final state in [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+    ]) {
+      binding.handleAppLifecycleStateChanged(state);
+    }
+    app.now = DateTime(2027, 3, 1);
+    for (final state in [
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      binding.handleAppLifecycleStateChanged(state);
+    }
+    await app.waitFor(find.text('Salle de sport'));
+    await tester.pumpAndSettle();
+    expect(find.text('Mars 2027'), findsOneWidget);
+    expect(find.textContaining('1 mars'), findsOneWidget);
+    expect(find.text('45,00\u00a0€'), findsNWidgets(2));
+
+    await app.tap('Salle de sport');
+    for (final label in [
+      'Abonnement',
+      'Salle de sport',
+      '45,00\u00a0€',
+      'Récurrence',
+      'Annuelle',
+      'Date du premier prélèvement',
+      'Échéance ce mois-ci',
+    ]) {
+      expect(find.text(label), findsOneWidget);
+    }
+    expect(find.text('1 mars 2027'), findsNWidgets(2));
+    expect(find.text('Modifier'), findsNothing);
+  }, initialNow: () => DateTime(2027, 2, 12));
+
+  _flowTest(
+    'saves a yearly payment from the name path and shows its occurrence',
+    (app) async {
+      final tester = app.tester;
+      await app.tap('Ajouter une dépense');
+      await app.tap('Paiement');
+      expect(find.text('Étape 02 · Nom'), findsOneWidget);
+      await app.enter('Assurance');
+      await app.tap('Suivant');
+      await app.enter('120,00');
+      await app.tap('Suivant');
+      expect(find.text('Étape 04 · Récurrence'), findsOneWidget);
+      for (final label in ['Une seule fois', 'Tous les mois', 'Tous les ans']) {
+        expect(find.text(label), findsOneWidget);
+      }
+      await app.tap('Une seule fois');
+      await app.tap('Date du paiement');
+      await app.chooseDate(day: '18');
+      await app.tap('Retour');
+      await app.tap('Tous les ans');
+      expect(find.text('Étape 05 · Date'), findsOneWidget);
+      expect(find.text('Date du premier prélèvement'), findsOneWidget);
+      expect(find.text('12 février 2027'), findsOneWidget);
+      await app.tap('Date');
+      await app.chooseDate(day: '20');
+      expect(find.text('20 février 2027'), findsOneWidget);
+      await app.tap('Retour');
+      await app.tap('Une seule fois');
+      expect(find.text('18 février 2027'), findsOneWidget);
+      expect(find.text('120,00\u00a0€'), findsOneWidget);
+      await app.tap('Retour');
+      await app.tap('Tous les ans');
+      expect(find.text('20 février 2027'), findsOneWidget);
+      await app.tap('Suivant');
+      expect(find.text('Étape 06 · Récapitulatif'), findsOneWidget);
+      expect(find.text('Annuelle'), findsOneWidget);
+      expect(find.text('Paiement'), findsOneWidget);
+
+      await app.save();
+      await app.waitFor(find.text('Assurance'));
+      await tester.pumpAndSettle();
+      expect(find.text('Février 2027'), findsOneWidget);
+      expect(find.textContaining('20 févr'), findsOneWidget);
+      expect(find.text('120,00\u00a0€'), findsNWidgets(2));
+
+      await app.tap('Assurance');
+      for (final label in [
+        'Paiement',
+        'Assurance',
+        '120,00\u00a0€',
+        'Récurrence',
+        'Annuelle',
+        'Date du paiement',
+        '20 février 2027',
+      ]) {
+        expect(find.text(label), findsOneWidget);
+      }
+      expect(find.text('Échéance ce mois-ci'), findsNothing);
+      expect(find.text('Modifier'), findsNothing);
+      expect(find.text(_deleteLabel), findsNothing);
+    },
+    initialNow: () => DateTime(2027, 2, 12),
+  );
+
+  _flowTest('clears downstream drafts when switching type or service', (
+    app,
+  ) async {
+    await app.tap('Ajouter une dépense');
+    await app.press('Abonnement');
+    await app.press('Abonnement');
+    await app.tester.pumpAndSettle();
+    expect(find.text('Étape 02 · Service'), findsOneWidget);
+    await app.tap('Autre');
+    await app.enter('Brouillon');
+    await app.tap('Suivant');
+    await app.enter('9,50');
+    await app.tap('Suivant');
+    await app.tap('Tous les mois');
+    await app.tap('Date');
+    await app.chooseDate(day: '20');
+    for (var step = 0; step < 4; step++) {
+      await app.tap('Retour');
+    }
+
+    await app.tap('Spotify');
+    expect(app.input.controller.text, isEmpty);
+    await app.enter('8,00');
+    await app.tap('Suivant');
+    await app.tap('Tous les ans');
+    expect(find.text('12 février 2027'), findsOneWidget);
+    for (var step = 0; step < 4; step++) {
+      await app.tap('Retour');
+    }
+
+    await app.tap('Paiement');
+    expect(app.input.controller.text, isEmpty);
+    await app.enter('Cotisation');
+    await app.tap('Suivant');
+    expect(app.input.controller.text, isEmpty);
+    await app.tap('Retour');
+    await app.tap('Retour');
+    await app.tap('Abonnement');
+    expect(find.text('Étape 02 · Service'), findsOneWidget);
+    await app.tap('Autre');
+    expect(app.input.controller.text, isEmpty);
+  }, initialNow: () => DateTime(2027, 2, 12));
+
+  _flowTest(
+    'keeps a failed subscription draft and commits only once on rapid taps',
+    (app) async {
+      final tester = app.tester;
+      await app.execute('''
+        CREATE TRIGGER reject_test_recurring_insert BEFORE INSERT ON recurring_charges
+        BEGIN SELECT RAISE(ABORT, 'test rejection'); END
+      ''');
+      await app.tap('Ajouter une dépense');
+      await app.tap('Abonnement');
+      await app.tap('Netflix');
+      await app.enter('12,50');
+      await app.tap('Suivant');
+      await app.tap('Tous les mois');
+      await app.tap('Suivant');
+      expect(find.text('Étape 06 · Récapitulatif'), findsOneWidget);
+      const saveError = 'Impossible d’enregistrer l’abonnement.';
+      await app.press('Enregistrer');
+      await app.waitFor(find.text(saveError));
+      expect(find.text('Étape 06 · Récapitulatif'), findsOneWidget);
+      expect(find.text('Fiche enregistrée.'), findsNothing);
+      expect(
+        tester.getSemantics(find.text(saveError)).flagsCollection.isLiveRegion,
+        isTrue,
+      );
+      expect(find.text('12,50\u00a0€'), findsOneWidget);
+
+      await app.execute('DROP TRIGGER reject_test_recurring_insert');
+      final save = find.text('Enregistrer');
+      await tester.ensureVisible(save);
+      final savePosition = tester.getCenter(save);
+      final backPosition = tester.getCenter(find.text('Retour'));
+      for (final (index, position) in [
+        savePosition,
+        backPosition,
+        savePosition,
+      ].indexed) {
+        final pointer = index + 42;
+        tester.binding.handlePointerEvent(
+          PointerDownEvent(pointer: pointer, position: position),
+        );
+        tester.binding.handlePointerEvent(
+          PointerUpEvent(pointer: pointer, position: position),
+        );
+      }
+      await app.waitFor(find.text('Fiche enregistrée.'));
+      await tester.pumpAndSettle();
+      await app.waitFor(find.text('Netflix'));
+      await tester.pumpAndSettle();
+      expect(find.text('Décembre 2026'), findsOneWidget);
+      expect(find.text('12,50\u00a0€'), findsNWidgets(2));
+      expect(find.text('25,00\u00a0€'), findsNothing);
+      final december = await tester.runAsync(
+        () => app.store.readMonth(DateTime(2026, 12)),
+      );
+      expect(december?.expenses.single.name, 'Netflix');
+    },
+  );
+
+  for (final (width, height, brightness) in [
+    for (final brightness in Brightness.values)
+      for (final (width, height) in [(320.0, 640.0), (390.0, 844.0)])
+        (width, height, brightness),
+  ]) {
+    _flowTest(
+      'keeps subscription choices reachable at ${width.toInt()}×${height.toInt()} in ${brightness.name}',
+      (app) async {
+        final tester = app.tester;
+        tester.view.physicalSize = Size(width, height);
+        await tester.pumpAndSettle();
+        await app.tap('Ajouter une dépense');
+        for (final label in ['Abonnement', 'Paiement']) {
+          await tester.ensureVisible(find.text(label));
+          await tester.pumpAndSettle();
+          expect(find.text(label).hitTestable(), findsOneWidget);
+        }
+        expect(
+          tester
+              .getSize(
+                find.ancestor(
+                  of: find.text('Abonnement'),
+                  matching: find.byType(OutlinedButton),
+                ),
+              )
+              .height,
+          greaterThanOrEqualTo(44),
+        );
+        await app.tap('Abonnement');
+        for (final label in [
+          'Autre',
+          'Netflix',
+          'Spotify',
+          'YouTube Premium',
+        ]) {
+          await tester.ensureVisible(find.text(label));
+          await tester.pumpAndSettle();
+          expect(find.text(label).hitTestable(), findsOneWidget);
+        }
+        expect(
+          tester
+              .getSize(
+                find.ancestor(
+                  of: find.text('YouTube Premium'),
+                  matching: find.byType(OutlinedButton),
+                ),
+              )
+              .height,
+          greaterThanOrEqualTo(44),
+        );
+        await app.tap('Autre');
+        await app.enter('Abonnement annuel ' * 8);
+        await app.tap('Suivant');
+        await app.enter('12,50');
+        await app.tap('Suivant');
+        await tester.pumpAndSettle();
+        for (final label in ['Tous les mois', 'Tous les ans']) {
+          await tester.ensureVisible(find.text(label));
+          await tester.pumpAndSettle();
+          expect(find.text(label).hitTestable(), findsOneWidget);
+        }
+        expect(
+          tester
+              .getSize(
+                find.ancestor(
+                  of: find.text('Tous les mois'),
+                  matching: find.byType(OutlinedButton),
+                ),
+              )
+              .height,
+          greaterThanOrEqualTo(44),
+        );
+        await app.tap('Tous les mois');
+        expect(find.text('Étape 06 · Date'), findsOneWidget);
+        final dateAction = find.widgetWithText(TextButton, 'Date');
+        await tester.ensureVisible(dateAction);
+        await tester.pumpAndSettle();
+        expect(dateAction.hitTestable(), findsOneWidget);
+        expect(tester.getSize(dateAction).height, greaterThanOrEqualTo(44));
+        expect(tester.takeException(), isNull);
+      },
+      brightness: brightness,
+    );
+  }
+
   for (final brightness in Brightness.values) {
     _flowTest('wraps a long payment at both sizes in ${brightness.name}', (
       app,
@@ -760,7 +1210,9 @@ void _flowTest(
     addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
 
     final app = (await tester.runAsync(() async {
-      final directory = await Directory.systemTemp.createTemp('tana_flow_test_');
+      final directory = await Directory.systemTemp.createTemp(
+        'tana_flow_test_',
+      );
       final path = '${directory.path}/tana.db';
       final store = await PaymentStore.open(
         factory: databaseFactoryFfiNoIsolate,
@@ -868,6 +1320,19 @@ class _Flow {
     await enter(amount);
     await tap('Suivant');
     await tap('Une seule fois');
+  }
+
+  Future<void> chooseDate({String? monthTooltip, required String day}) async {
+    final dialog = find.byType(DatePickerDialog);
+    if (monthTooltip != null) {
+      await tester.tap(find.byTooltip(monthTooltip));
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(
+      find.descendant(of: dialog, matching: find.text(day)).hitTestable(),
+    );
+    await tester.pumpAndSettle();
+    await tap('OK');
   }
 
   Future<void> save() async {

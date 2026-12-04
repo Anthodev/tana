@@ -43,20 +43,25 @@ class MainApp extends StatelessWidget {
         builder: (context) => PaymentsHomePage(
           openStore: openStore,
           now: now,
-          onAddPayment: (store) => Navigator.of(context).push<Payment>(
-            MaterialPageRoute<Payment>(
+          onAddPayment: (store) => Navigator.of(context).push<bool>(
+            MaterialPageRoute<bool>(
               builder: (_) => AddPaymentPage(store: store, now: now),
             ),
           ),
-          onOpenPayment: (store, payment, onChanged) async {
+          onOpenExpense: (store, expense, onChanged) async {
             await Navigator.of(context).push<void>(
               MaterialPageRoute<void>(
-                builder: (_) => PaymentDetailPage(
-                  payment: payment,
-                  store: store,
-                  now: now,
-                  onChanged: onChanged,
-                ),
+                builder: (_) => switch (expense) {
+                  Payment() => PaymentDetailPage(
+                    payment: expense,
+                    store: store,
+                    now: now,
+                    onChanged: onChanged,
+                  ),
+                  RecurringOccurrence() => RecurringChargeDetailPage(
+                    occurrence: expense,
+                  ),
+                },
               ),
             );
           },

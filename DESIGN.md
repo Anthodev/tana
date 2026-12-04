@@ -85,15 +85,15 @@ Structure: Retour, type eyebrow, title, amount, property list, then the actions.
 | Title | Detail/wizard title token; wraps and allows long-word breaks. |
 | Amount | Detail total token, `night` color, margins `14px 0 26px`. |
 | Properties | `dt` / `dd` rows separated by a rule, 14 px vertical padding; label left in secondary color, value right at weight 600; value may wrap. |
-| Actions | Full-width primary button "Modifier" with a pencil icon. A saved one-off payment has a separate "Supprimer" text button in the error color below it. |
+| Actions | A saved one-off payment has a full-width "Modifier" button with a pencil icon and a separate "Supprimer" text button in the error color. Recurring entries are read-only and have only Retour. |
 
 Property rows by type:
 
 | Type | Rows in order |
 |---|---|
 | Précommande | `Récurrence · Ponctuelle`; `Date de sortie · 8 décembre 2026`. |
-| Abonnement | `Récurrence`; `Date du premier prélèvement`; then `Échéance ce mois-ci` when applicable. |
-| Paiement | `Récurrence`; `Date du paiement`. |
+| Abonnement | `Récurrence`; `Date du premier prélèvement` (original start date); `Échéance ce mois-ci` (date of the selected occurrence). |
+| Paiement | `Récurrence`; `Date du paiement` (date of the one-off payment or selected recurring occurrence). |
 
 Detail does not use a content card; it sits directly on the app light.
 
@@ -112,7 +112,7 @@ Panel-by-panel wizard with one central decision per screen. Sticky top bar: "Ret
 | Name | Name field; for a payment, a full-width `Précommande` row with the checkbox on the right. | `Suivant` |
 | Montant | Prominent amount field, `inputmode="decimal"`, placeholder `0,00`. | `Suivant` |
 | Récurrence | `Une seule fois`, `Tous les mois`, `Tous les ans`, according to type. | Choice → Date or Summary |
-| Date | Release date (preorder) or first-charge date (recurring). | `Suivant` |
+| Date | Release date (preorder) or `Date du premier prélèvement` (recurring, defaults to today). | `Suivant` |
 | Récapitulatif | Type, name, amount, recurrence, date; date editable for a one-off payment. | `Enregistrer` |
 
 Branches:
@@ -120,11 +120,11 @@ Branches:
 - A subscription goes through Service; `Autre` opens the free-name field. A known service supplies the name and advances directly to Amount, skipping Name.
 - A preorder is a one-off payment: the `Précommande` checkbox forces recurrence to `Ponctuelle` and changes the date label to `Date de sortie`. The Récurrence step remains but offers only `Une seule fois`.
 - A payment may be one-off, monthly, or yearly. A subscription may be monthly or yearly.
-- A one-off payment has no Date step: its date is today and remains editable at the summary.
+- A one-off payment has no Date step: its date is today and remains editable at the summary. To change the first-charge date of a recurring entry, use Retour from the summary to Date.
 - When the Amount step opens, its field receives focus synchronously on render, requesting the decimal keyboard. The Name step focuses its first field the same way.
 - Validation: name non-empty and amount strictly greater than zero. On failure, show `Indiquez un nom.` or `Indiquez un montant supérieur à zéro.` on the field.
 - The primary button reads `Suivant` until the summary, then `Enregistrer`.
-- Saving commits the one-off payment, returns directly to Home, and announces `Fiche enregistrée.` through the Home status region. The new Home row opens the same Detail as any saved payment; the wizard is never shown again after a committed save.
+- Saving a payment or subscription returns directly to Home and announces `Fiche enregistrée.` through the Home status region. If the entry is due in the displayed month, its row opens Detail, even when its due date is after today. An entry that starts in a later month is saved without changing the displayed list or total.
 
 Presentation: choice cards and fields follow §7. The `Précommande` row is a single touch target at least 52 px high, with the checkbox on the right.
 
@@ -429,6 +429,6 @@ Known gap: Detail, Add, and Edit still borrow the Nacre indigo envelope. The tar
 |---|---|
 | Total and data | Default total = month one-offs + recurring dues + preorders releasing in the month. Turning inclusion off removes preorders from the total and changes the note; "À recevoir" and its counter do not change; turning it on restores the exact previous total. Other-month preorders appear in neither the list nor the total. Monthly items are counted every month from their first charge with end-of-month clamping; yearly items only in their anniversary month. Total is formatted in EUR `fr-FR`, two decimals, tabular. |
 | Home | Order is header, month, total + note, add, À recevoir, Dépenses. Header shows the seal, "tana", and the Réglages pill with no separator. The total is the typographic focus; seigaiha stays behind it and does not impair reading. Preorder cards show date tile, name, amount below the name, and chevron. Expenses share one panel with date left, name + type center, amount right, and wave separators only between rows. Empty states use the exact literals in §3.1. |
-| Detail, Add, Edit, Delete | Detail shows the correct eyebrow, title, amount, properties, and "Modifier". Add follows Type → Service (subscription) / Name (payment or `Autre`) → Amount → Recurrence → conditional Date → Summary. `Autre` opens the free name; a preorder forces one-off recurrence and release date. A one-off payment has no Date step and stays editable at the summary. Validation blocks empty names and amounts ≤ 0 with the French field messages. Step numbers are two digits; the primary label is `Suivant` then `Enregistrer`. Adding returns to Home and announces `Fiche enregistrée.`; the new row opens Detail. Editing a one-off payment changes only its name, amount, or date, returns to Detail, and announces `Fiche enregistrée.`. In the delete confirmation, `Annuler` has initial focus; cancelling preserves the payment. Confirming removes only that payment permanently and returns to Home with the list and total refreshed. |
+| Detail, Add, Edit, Delete | Detail shows the correct eyebrow, title, amount, and dates. Recurring Detail has no edit or delete action; a subscription shows both its first-charge date and the selected month's due date. Add follows Type → Service (subscription) / Name (payment or `Autre`) → Amount → Recurrence → conditional Date → Summary. `Autre` opens the free name; a preorder forces one-off recurrence and release date. A one-off payment has no Date step and stays editable at the summary. Validation blocks empty names and amounts ≤ 0 with the French field messages. Step numbers are two digits; the primary label is `Suivant` then `Enregistrer`. Saving either type returns to Home and announces `Fiche enregistrée.`; a due row opens its Detail. Editing a one-off payment changes only its name, amount, or date, returns to Detail, and announces `Fiche enregistrée.`. In the delete confirmation, `Annuler` has initial focus; cancelling preserves the payment. Confirming removes only that payment permanently and returns to Home with the list and total refreshed. |
 | Settings and theme | `Système` / `Clair` / `Sombre` apply immediately to every screen. `Système` follows the device setting. Inclusion is on by default and its state is understandable without color alone. Retour returns Home and focuses the Réglages pill. |
 | Visual and robustness | Light and dark tokens from §5.1 are used without substitution. The four-layer background and masked seigaiha are reproduced; no motif sits in front of content. Glass is limited to secondary controls; cards stay opaque. Buttons have resting, hover, active, and focus states; translations are removed under reduced motion. Every touch target is at least 44 px and safe areas are respected. Text contrast reaches 4.5:1, including hover; focus reaches 3:1. At 320 px and 390 px there is no horizontal scrolling, and long names (6-preorder set) wrap without squeezing the amount or chevron. The variant bar, URL parameters, demo data, and header theme selector are absent from the target. |

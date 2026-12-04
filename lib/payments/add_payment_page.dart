@@ -1,16 +1,18 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../halo/halo.dart';
-import 'payment.dart';
 import 'payment_format.dart';
 import 'payment_page_parts.dart';
 import 'payment_store.dart';
+import 'recurrence.dart';
 
 enum _Step {
   type('Type'),
+  service('Service'),
   nameEntry('Nom'),
   amount('Montant'),
   recurrence(paymentRecurrenceLabel),
+  date('Date'),
   recap('Récapitulatif');
 
   const _Step(this.label);
@@ -18,8 +20,18 @@ enum _Step {
   final String label;
 
   bool get isInput => this == _Step.nameEntry || this == _Step.amount;
+}
 
-  String get progress => 'Étape 0${index + 1} · $label';
+enum _Service {
+  other('Autre', Icons.add),
+  netflix('Netflix', Icons.movie_outlined),
+  spotify('Spotify', Icons.graphic_eq),
+  youtubePremium('YouTube Premium', Icons.smart_display_outlined);
+
+  const _Service(this.label, this.icon);
+
+  final String label;
+  final IconData icon;
 }
 
 class AddPaymentPage extends StatefulWidget {
@@ -39,12 +51,36 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
     for (final step in _Step.values) FocusNode(debugLabel: step.label),
   ];
   _Step _step = _Step.type;
+  RecurringKind? _kind;
+  _Service? _service;
+  RecurrenceCadence? _cadence;
   String? _name;
   int? _amountCents;
-  DateTime? _date;
+  DateTime? _oneOffDate;
+  DateTime? _firstChargeOn;
   String? _fieldError;
   bool _saving = false;
   bool _saveFailed = false;
+
+  bool get _isSubscription => _kind == RecurringKind.subscription;
+  String get _typeLabel =>
+      _isSubscription ? kSubscriptionTypeLabel : kPaymentTypeLabel;
+  String get _resolvedName => switch (_service) {
+    null || _Service.other => _name!,
+    final service => service.label,
+  };
+  bool get _canInteract =>
+      !_saving && ModalRoute.of(context)?.isCurrent == true;
+
+  List<_Step> get _path => [
+    _Step.type,
+    if (_isSubscription) _Step.service,
+    if (!_isSubscription || _service == _Service.other) _Step.nameEntry,
+    _Step.amount,
+    _Step.recurrence,
+    if (_cadence != null) _Step.date,
+    _Step.recap,
+  ];
 
   FocusNode get _currentFocus => _stepFocusNodes[_step.index];
 
@@ -74,13 +110,48 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
     _currentFocus.requestFocus();
   }
 
+  void _advance() {
+    final path = _path;
+    _goTo(path[path.indexOf(_step) + 1]);
+  }
+
   void _back() {
-    if (_saving) return;
+    if (!_canInteract) return;
     if (_step == _Step.type) {
-      Navigator.of(context).pop();
+      Navigator.of(context).pop<bool>();
     } else {
-      _goTo(_Step.values[_step.index - 1]);
+      final path = _path;
+      _goTo(path[path.indexOf(_step) - 1]);
     }
+  }
+
+  void _clearDraft() {
+    _nameInput.clear();
+    _amountInput.clear();
+    _name = null;
+    _amountCents = null;
+    _cadence = null;
+    _oneOffDate = null;
+    _firstChargeOn = null;
+  }
+
+  void _selectKind(RecurringKind kind) {
+    if (_step != _Step.type || !_canInteract) return;
+    if (kind != _kind) {
+      _kind = kind;
+      _service = null;
+      _clearDraft();
+    }
+    _advance();
+  }
+
+  void _selectService(_Service service) {
+    if (_step != _Step.service || !_canInteract) return;
+    if (service != _service) {
+      _service = service;
+      _clearDraft();
+    }
+    _advance();
   }
 
   void _clearFieldError(String _) {
@@ -88,54 +159,84 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
   }
 
   void _submitName() {
+    if (_step != _Step.nameEntry || !_canInteract) return;
     final name = _nameInput.text.trim();
     if (name.isEmpty) {
       setState(() => _fieldError = kInvalidPaymentNameMessage);
       return;
     }
     _name = name;
-    _goTo(_Step.amount);
+    _advance();
   }
 
   void _submitAmount() {
+    if (_step != _Step.amount || !_canInteract) return;
     final amountCents = parsePaymentAmount(_amountInput.text);
     if (amountCents == null) {
       setState(() => _fieldError = kInvalidPaymentAmountMessage);
       return;
     }
     _amountCents = amountCents;
-    _goTo(_Step.recurrence);
+    _advance();
   }
 
-  void _showRecap() {
-    _date ??= DateUtils.dateOnly(widget.now());
-    _goTo(_Step.recap);
+  void _selectCadence(RecurrenceCadence? cadence) {
+    if (_step != _Step.recurrence || !_canInteract) return;
+    _cadence = cadence;
+    if (cadence == null) {
+      _oneOffDate ??= DateUtils.dateOnly(widget.now());
+    } else {
+      _firstChargeOn ??= DateUtils.dateOnly(widget.now());
+    }
+    _advance();
   }
 
-  Future<void> _pickDate() async {
-    if (_saving) return;
-    final date = await pickPaymentDate(
+  void _confirmDate() {
+    if (_step == _Step.date && _canInteract) _advance();
+  }
+
+  Future<void> _pickDate(_Step step) async {
+    if (step != _step || !_canInteract) return;
+    final recurring = step == _Step.date;
+    final date = await pickEntryDate(
       context,
-      paidOn: _date!,
+      selectedOn: recurring ? _firstChargeOn! : _oneOffDate!,
       now: widget.now(),
     );
-    if (date != null && mounted) setState(() => _date = date);
+    if (date == null || !mounted || step != _step || !_canInteract) return;
+    setState(() {
+      if (recurring) {
+        _firstChargeOn = date;
+      } else {
+        _oneOffDate = date;
+      }
+    });
   }
 
   Future<void> _save() async {
-    if (_saving) return;
+    if (_step != _Step.recap || !_canInteract) return;
     setState(() {
       _saving = true;
       _saveFailed = false;
     });
 
-    final Payment payment;
+    final cadence = _cadence;
     try {
-      payment = await widget.store.addPayment(
-        name: _name!,
-        amountCents: _amountCents!,
-        paidOn: _date!,
-      );
+      if (cadence == null) {
+        await widget.store.addPayment(
+          name: _resolvedName,
+          amountCents: _amountCents!,
+          paidOn: _oneOffDate!,
+        );
+      } else {
+        await widget.store.addRecurringCharge(
+          kind: _kind!,
+          name: _resolvedName,
+          amountCents: _amountCents!,
+          cadence: cadence,
+          firstChargeOn: _firstChargeOn!,
+        );
+      }
     } catch (_) {
       if (mounted) {
         setState(() {
@@ -146,27 +247,31 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
       return;
     }
     if (!mounted) return;
-    // The add route returns the committed payment to Home. Navigator.pop is
-    // unconditional here: PopScope only vetoes route-initiated pops, so the
-    // recap step cannot block the committed save from leaving the wizard.
-    Navigator.of(context).pop<Payment>(payment);
+    Navigator.of(context).pop<bool>(true);
   }
 
   @override
   Widget build(BuildContext context) {
     final (eyebrow, title) = switch (_step) {
       _Step.type => ('Nouvelle fiche', 'Type de dépense'),
-      _Step.nameEntry => (kPaymentTypeLabel, 'Nom de la dépense'),
-      _ => (_name!, _step.label),
+      _Step.service => (_typeLabel, _step.label),
+      _Step.nameEntry => (
+        _typeLabel,
+        _isSubscription ? 'Nom du service' : 'Nom de la dépense',
+      ),
+      _Step.date => (_resolvedName, firstChargeDateLabel),
+      _ => (_resolvedName, _step.label),
     };
-    return PopScope<Payment>(
-      canPop: !_saving && _step == _Step.type,
+    final stepNumber = (_path.indexOf(_step) + 1).toString().padLeft(2, '0');
+    return PopScope<bool>(
+      // Back must see the new step even before the next build registers it.
+      canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _step != _Step.type) _back();
+        if (!didPop) _back();
       },
       child: PaymentPageLayout(
         onBack: _saving ? null : _back,
-        stepLabel: _step.progress,
+        stepLabel: 'Étape $stepNumber · ${_step.label}',
         contentKey: ValueKey(_step),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -187,10 +292,30 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
 
   Widget _buildStep(BuildContext context) {
     return switch (_step) {
-      _Step.type => _PaymentChoice(
-        label: kPaymentTypeLabel,
-        icon: Icons.shopping_bag_outlined,
-        onPressed: () => _goTo(_Step.nameEntry),
+      _Step.type => _choiceRow([
+        _PaymentChoice(
+          label: kSubscriptionTypeLabel,
+          icon: Icons.repeat,
+          onPressed: () => _selectKind(RecurringKind.subscription),
+        ),
+        _PaymentChoice(
+          label: kPaymentTypeLabel,
+          icon: Icons.shopping_bag_outlined,
+          onPressed: () => _selectKind(RecurringKind.payment),
+        ),
+      ]),
+      _Step.service => Column(
+        children: [
+          _choiceRow([
+            _serviceChoice(_Service.other),
+            _serviceChoice(_Service.netflix),
+          ]),
+          const SizedBox(height: 10),
+          _choiceRow([
+            _serviceChoice(_Service.spotify),
+            _serviceChoice(_Service.youtubePremium),
+          ]),
+        ],
       ),
       _Step.nameEntry => _inputStep(
         controller: _nameInput,
@@ -204,14 +329,58 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
         keyboardType: const TextInputType.numberWithOptions(decimal: true),
         onNext: _submitAmount,
       ),
-      _Step.recurrence => _PaymentChoice(
-        label: kOneOffRecurrenceLabel,
-        icon: Icons.looks_one_outlined,
-        onPressed: _showRecap,
+      _Step.recurrence => Column(
+        children: [
+          if (!_isSubscription) ...[
+            _PaymentChoice(
+              label: kOneOffRecurrenceLabel,
+              onPressed: () => _selectCadence(null),
+            ),
+            const SizedBox(height: 10),
+          ],
+          _PaymentChoice(
+            label: 'Tous les mois',
+            onPressed: () => _selectCadence(RecurrenceCadence.monthly),
+          ),
+          const SizedBox(height: 10),
+          _PaymentChoice(
+            label: 'Tous les ans',
+            onPressed: () => _selectCadence(RecurrenceCadence.yearly),
+          ),
+        ],
+      ),
+      _Step.date => Column(
+        children: [
+          PaymentProperty(
+            label: _Step.date.label,
+            value: formatPaymentLongDate(_firstChargeOn!),
+            onPressed: () => _pickDate(_Step.date),
+          ),
+          const SizedBox(height: 17),
+          HaloPrimaryButton(
+            label: 'Suivant',
+            onPressed: _confirmDate,
+            expand: true,
+          ),
+        ],
       ),
       _Step.recap => _buildRecap(context),
     };
   }
+
+  Widget _choiceRow(List<_PaymentChoice> choices) => Row(
+    children: [
+      Expanded(child: choices[0]),
+      const SizedBox(width: 10),
+      Expanded(child: choices[1]),
+    ],
+  );
+
+  _PaymentChoice _serviceChoice(_Service service) => _PaymentChoice(
+    label: service.label,
+    icon: service.icon,
+    onPressed: () => _selectService(service),
+  );
 
   Widget _inputStep({
     required TextEditingController controller,
@@ -241,25 +410,30 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
   }
 
   Widget _buildRecap(BuildContext context) {
+    final cadence = _cadence;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         PaymentProperties(
           rows: [
-            const PaymentProperty(label: 'Type', value: kPaymentTypeLabel),
-            PaymentProperty(label: 'Nom', value: _name!),
+            PaymentProperty(label: 'Type', value: _typeLabel),
+            PaymentProperty(label: 'Nom', value: _resolvedName),
             PaymentProperty(
               label: 'Montant',
               value: formatPaymentAmount(BigInt.from(_amountCents!)),
             ),
-            const PaymentProperty(
+            PaymentProperty(
               label: paymentRecurrenceLabel,
-              value: kOneOffRecurrenceSummaryLabel,
+              value: cadence == null
+                  ? kOneOffRecurrenceSummaryLabel
+                  : formatRecurringCadence(cadence),
             ),
             PaymentProperty(
-              label: paymentDateLabel,
-              value: formatPaymentLongDate(_date!),
-              onPressed: _pickDate,
+              label: cadence == null ? paymentDateLabel : firstChargeDateLabel,
+              value: formatPaymentLongDate(
+                cadence == null ? _oneOffDate! : _firstChargeOn!,
+              ),
+              onPressed: cadence == null ? () => _pickDate(_Step.recap) : null,
               enabled: !_saving,
             ),
           ],
@@ -269,7 +443,9 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
           Semantics(
             liveRegion: true,
             child: Text(
-              'Impossible d’enregistrer le paiement.',
+              _isSubscription
+                  ? 'Impossible d’enregistrer l’abonnement.'
+                  : 'Impossible d’enregistrer le paiement.',
               style: TextStyle(color: HaloColors.of(context).error),
             ),
           ),
@@ -288,17 +464,18 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
 class _PaymentChoice extends StatelessWidget {
   const _PaymentChoice({
     required this.label,
-    required this.icon,
+    this.icon,
     required this.onPressed,
   });
 
   final String label;
-  final IconData icon;
+  final IconData? icon;
   final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
     final colors = HaloColors.of(context);
+    final icon = this.icon;
     return SizedBox(
       width: double.infinity,
       child: DecoratedBox(
@@ -316,14 +493,18 @@ class _PaymentChoice extends StatelessWidget {
           style: paymentControlStyle(
             context,
             padding: const EdgeInsets.all(14),
-            minHeight: 92,
+            minHeight: icon == null ? 52 : 92,
             restingSide: BorderSide(color: colors.inputRim),
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              ExcludeSemantics(child: Icon(icon, size: 26, color: colors.dateInk)),
-              const SizedBox(height: 7),
+              if (icon != null) ...[
+                ExcludeSemantics(
+                  child: Icon(icon, size: 26, color: colors.dateInk),
+                ),
+                const SizedBox(height: 7),
+              ],
               Text(label, textAlign: TextAlign.center),
             ],
           ),
