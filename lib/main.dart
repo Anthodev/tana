@@ -8,6 +8,7 @@ import 'payments/payment_detail_page.dart';
 import 'payments/payment_format.dart';
 import 'payments/payment_store.dart';
 import 'payments/payments_home.dart';
+import 'settings/settings_page.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -65,6 +66,15 @@ class MainApp extends StatelessWidget {
               ),
             );
           },
+          onOpenSettings: (includePreorders, onCommit) =>
+              Navigator.of(context).push<void>(
+                MaterialPageRoute<void>(
+                  builder: (_) => SettingsPage(
+                    includePreorders: includePreorders,
+                    onCommit: onCommit,
+                  ),
+                ),
+              ),
         ),
       ),
     );

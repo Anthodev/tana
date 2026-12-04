@@ -10,6 +10,7 @@ const String kInvalidPaymentNameMessage = 'Indiquez un nom.';
 const String kInvalidPaymentAmountMessage =
     'Indiquez un montant supérieur à zéro.';
 const String kPaymentTypeLabel = 'Paiement';
+const String kPreorderTypeLabel = 'Précommande';
 const String kSubscriptionTypeLabel = 'Abonnement';
 const String kOneOffRecurrenceLabel = 'Une seule fois';
 const String kOneOffRecurrenceSummaryLabel = 'Ponctuelle';
@@ -42,6 +43,10 @@ String formatPaymentMonth(DateTime month) {
 /// Formats a compact row date such as `12 déc.`.
 String formatPaymentShortDate(DateTime date) {
   return DateFormat('d MMM', 'fr_FR').format(date);
+}
+
+String formatPaymentMonthAbbreviation(DateTime date) {
+  return DateFormat('MMM', 'fr_FR').format(date);
 }
 
 /// Formats a full date such as `12 décembre 2026`.

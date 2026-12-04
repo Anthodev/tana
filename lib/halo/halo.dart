@@ -587,12 +587,12 @@ class _HaloPrimaryButtonState extends State<HaloPrimaryButton> {
     final label = Text(
       widget.label,
       textAlign: TextAlign.center,
-      style: const TextStyle(
+      style: TextStyle(
         fontSize: 14,
-        fontWeight: FontWeight.w600,
+        fontWeight: enabled ? FontWeight.w600 : FontWeight.w500,
         height: 1.2,
         letterSpacing: -0.1,
-        color: Color(0xffffffff),
+        color: enabled ? Colors.white : colors.soft,
       ),
     );
     final body = AnimatedPadding(
@@ -605,13 +605,16 @@ class _HaloPrimaryButtonState extends State<HaloPrimaryButton> {
             ? const EdgeInsets.fromLTRB(11, 8, 17, 8)
             : const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
         decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: <Color>[top, bottom],
-          ),
+          color: enabled ? null : colors.paper,
+          gradient: enabled
+              ? LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: <Color>[top, bottom],
+                )
+              : null,
           borderRadius: BorderRadius.circular(radius),
-          border: Border.all(color: colors.haloRim),
+          border: Border.all(color: enabled ? colors.haloRim : colors.line),
           boxShadow: !enabled
               ? const <BoxShadow>[]
               : <BoxShadow>[

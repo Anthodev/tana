@@ -14,7 +14,8 @@ class Payment extends LedgerExpense {
     required this.id,
     required this.name,
     required this.amountCents,
-    required this.paidOn,
+    required this.date,
+    this.isPreorder = false,
   });
 
   @override
@@ -26,10 +27,10 @@ class Payment extends LedgerExpense {
 
   /// UTC carries the local calendar components without time-zone shifts.
   /// Use them directly: converting to local time can change the date.
-  final DateTime paidOn;
-
   @override
-  DateTime get date => paidOn;
+  final DateTime date;
+
+  final bool isPreorder;
 }
 
 class RecurringOccurrence extends LedgerExpense {
@@ -50,9 +51,18 @@ class RecurringOccurrence extends LedgerExpense {
 class MonthExpenses {
   MonthExpenses({
     required List<LedgerExpense> expenses,
-    required this.totalCents,
-  }) : expenses = List<LedgerExpense>.unmodifiable(expenses);
+    required List<Payment> preorders,
+    required this._expenseTotalCents,
+    required this._preorderTotalCents,
+  }) : expenses = List<LedgerExpense>.unmodifiable(expenses),
+       preorders = List<Payment>.unmodifiable(preorders);
 
   final List<LedgerExpense> expenses;
-  final BigInt totalCents;
+  final List<Payment> preorders;
+  final BigInt _expenseTotalCents;
+  final BigInt _preorderTotalCents;
+
+  BigInt totalCents({required bool includePreorders}) => includePreorders
+      ? _expenseTotalCents + _preorderTotalCents
+      : _expenseTotalCents;
 }

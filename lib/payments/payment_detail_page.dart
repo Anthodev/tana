@@ -177,7 +177,7 @@ class _PaymentDetailPageState extends State<PaymentDetailPage> {
     return PaymentPageLayout(
       onBack: _deleting ? null : _back,
       child: _DetailContent(
-        eyebrow: kPaymentTypeLabel,
+        eyebrow: payment.isPreorder ? kPreorderTypeLabel : kPaymentTypeLabel,
         title: payment.name,
         amountCents: payment.amountCents,
         titleFocus: _titleFocus,
@@ -201,8 +201,10 @@ class _PaymentDetailPageState extends State<PaymentDetailPage> {
             value: kOneOffRecurrenceSummaryLabel,
           ),
           PaymentProperty(
-            label: paymentDateLabel,
-            value: formatPaymentLongDate(payment.paidOn),
+            label: payment.isPreorder
+                ? preorderReleaseDateLabel
+                : paymentDateLabel,
+            value: formatPaymentLongDate(payment.date),
           ),
         ],
         actions: [

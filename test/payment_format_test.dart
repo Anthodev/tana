@@ -102,6 +102,13 @@ void main() {
       expect(formatPaymentShortDate(DateTime.utc(2026, 12, 12)), '12 déc.');
     });
 
+    test('formats the standalone abbreviated month for the preorder tile', () {
+      expect(
+        formatPaymentMonthAbbreviation(DateTime.utc(2026, 12, 31)),
+        'déc.',
+      );
+    });
+
     test('formats a long date', () {
       expect(
         formatPaymentLongDate(DateTime.utc(2026, 12, 12)),
@@ -115,10 +122,7 @@ void main() {
         formatPaymentLongDate(DateTime.utc(1994, 12, 31)),
         '31 décembre 1994',
       );
-      expect(
-        formatPaymentShortDate(DateTime.utc(1994, 12, 31)),
-        '31 déc.',
-      );
+      expect(formatPaymentShortDate(DateTime.utc(1994, 12, 31)), '31 déc.');
     });
   });
 }

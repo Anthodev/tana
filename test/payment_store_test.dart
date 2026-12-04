@@ -33,51 +33,53 @@ void main() {
     final december = await store!.readMonth(DateTime.utc(2026, 12));
 
     expect(december.expenses, isEmpty);
-    expect(december.totalCents, BigInt.zero);
+    expect(december.preorders, isEmpty);
+    expect(december.totalCents(includePreorders: true), BigInt.zero);
+    expect(december.totalCents(includePreorders: false), BigInt.zero);
+    expect(await store!.readIncludePreorders(), isTrue);
   });
 
   test('orders a month by date then id and survives reopen', () async {
     final finDecember = await store!.addPayment(
       name: 'Fin décembre',
       amountCents: 800,
-      paidOn: DateTime.utc(2026, 12, 31),
+      date: DateTime.utc(2026, 12, 31),
     );
     await store!.addPayment(
       name: 'Novembre',
       amountCents: 9900,
-      paidOn: DateTime.utc(2026, 11, 30),
+      date: DateTime.utc(2026, 11, 30),
     );
     final firstDecemberFirst = await store!.addPayment(
       name: 'Début décembre, premier',
       amountCents: 120,
-      paidOn: DateTime.utc(2026, 12, 1),
+      date: DateTime.utc(2026, 12, 1),
     );
     await store!.addPayment(
       name: 'Janvier',
       amountCents: 500,
-      paidOn: DateTime.utc(2027, 1, 1),
+      date: DateTime.utc(2027, 1, 1),
     );
     final secondDecemberFirst = await store!.addPayment(
       name: 'Début décembre, second',
       amountCents: 30,
-      paidOn: DateTime.utc(2026, 12, 1),
+      date: DateTime.utc(2026, 12, 1),
     );
 
     final december = await store!.readMonth(DateTime.utc(2026, 12));
 
-    expect(
-      december.expenses.map((expense) => expense.id),
-      <int>[firstDecemberFirst.id, secondDecemberFirst.id, finDecember.id],
-    );
-    expect(
-      december.expenses.map((expense) => expense.name),
-      <String>[
-        'Début décembre, premier',
-        'Début décembre, second',
-        'Fin décembre',
-      ],
-    );
-    expect(december.totalCents, BigInt.from(950));
+    expect(december.expenses.map((expense) => expense.id), <int>[
+      firstDecemberFirst.id,
+      secondDecemberFirst.id,
+      finDecember.id,
+    ]);
+    expect(december.expenses.map((expense) => expense.name), <String>[
+      'Début décembre, premier',
+      'Début décembre, second',
+      'Fin décembre',
+    ]);
+    expect(december.preorders, isEmpty);
+    expect(december.totalCents(includePreorders: true), BigInt.from(950));
 
     await store!.close();
     store = await PaymentStore.open(
@@ -86,83 +88,88 @@ void main() {
     );
 
     final reopenedDecember = await store!.readMonth(DateTime.utc(2026, 12));
-    expect(
-      reopenedDecember.expenses.map((expense) => expense.name),
-      <String>[
-        'Début décembre, premier',
-        'Début décembre, second',
-        'Fin décembre',
-      ],
-    );
-    expect(
-      reopenedDecember.expenses.map(_civilDate),
-      <String>['2026-12-01', '2026-12-01', '2026-12-31'],
-    );
+    expect(reopenedDecember.expenses.map((expense) => expense.name), <String>[
+      'Début décembre, premier',
+      'Début décembre, second',
+      'Fin décembre',
+    ]);
+    expect(reopenedDecember.expenses.map(_civilDate), <String>[
+      '2026-12-01',
+      '2026-12-01',
+      '2026-12-31',
+    ]);
     expect(
       reopenedDecember.expenses.every((expense) => expense.date.isUtc),
       isTrue,
     );
-    expect(reopenedDecember.totalCents, BigInt.from(950));
+    expect(
+      reopenedDecember.totalCents(includePreorders: true),
+      BigInt.from(950),
+    );
 
     final january = await store!.readMonth(DateTime.utc(2027, 1));
     expect(january.expenses.single.name, 'Janvier');
-    expect(january.totalCents, BigInt.from(500));
+    expect(january.totalCents(includePreorders: true), BigInt.from(500));
 
     final november = await store!.readMonth(DateTime.utc(2026, 11));
     expect(november.expenses.single.name, 'Novembre');
-    expect(november.totalCents, BigInt.from(9900));
+    expect(november.totalCents(includePreorders: true), BigInt.from(9900));
   });
 
   test('updates only the selected payment and survives reopen', () async {
     final first = await store!.addPayment(
       name: 'Doublon',
       amountCents: 100,
-      paidOn: DateTime.utc(2026, 12, 5),
+      date: DateTime.utc(2026, 12, 5),
     );
     final second = await store!.addPayment(
       name: 'Doublon',
       amountCents: 200,
-      paidOn: DateTime.utc(2026, 12, 5),
+      date: DateTime.utc(2026, 12, 5),
     );
     final third = await store!.addPayment(
       name: 'Autre',
       amountCents: 300,
-      paidOn: DateTime.utc(2026, 12, 6),
+      date: DateTime.utc(2026, 12, 6),
     );
 
     final updated = await store!.updatePayment(
-      id: second.id,
+      payment: second,
       name: 'Corrigé',
       amountCents: 4250,
-      paidOn: DateTime(2026, 12, 5),
+      date: DateTime(2026, 12, 5),
     );
 
     expect(updated.id, second.id);
     expect(updated.name, 'Corrigé');
     expect(updated.amountCents, 4250);
     expect(_civilDate(updated), '2026-12-05');
-    expect(updated.paidOn.isUtc, isTrue);
+    expect(updated.date.isUtc, isTrue);
+    expect(updated.isPreorder, isFalse);
 
     final december = await store!.readMonth(DateTime.utc(2026, 12));
-    expect(
-      december.expenses.map((expense) => expense.id),
-      <int>[first.id, second.id, third.id],
-    );
-    expect(
-      december.expenses.map((expense) => expense.name),
-      <String>['Doublon', 'Corrigé', 'Autre'],
-    );
-    expect(
-      december.expenses.map((expense) => expense.amountCents),
-      <int>[100, 4250, 300],
-    );
-    expect(december.totalCents, BigInt.from(4650));
+    expect(december.expenses.map((expense) => expense.id), <int>[
+      first.id,
+      second.id,
+      third.id,
+    ]);
+    expect(december.expenses.map((expense) => expense.name), <String>[
+      'Doublon',
+      'Corrigé',
+      'Autre',
+    ]);
+    expect(december.expenses.map((expense) => expense.amountCents), <int>[
+      100,
+      4250,
+      300,
+    ]);
+    expect(december.totalCents(includePreorders: true), BigInt.from(4650));
 
     await store!.updatePayment(
-      id: second.id,
+      payment: updated,
       name: 'Corrigé',
       amountCents: 4250,
-      paidOn: DateTime(2027, 1, 1),
+      date: DateTime(2027, 1, 1),
     );
 
     await store!.close();
@@ -172,19 +179,22 @@ void main() {
     );
 
     final reopenedDecember = await store!.readMonth(DateTime.utc(2026, 12));
+    expect(reopenedDecember.expenses.map((expense) => expense.id), <int>[
+      first.id,
+      third.id,
+    ]);
+    expect(reopenedDecember.expenses.map((expense) => expense.name), <String>[
+      'Doublon',
+      'Autre',
+    ]);
+    expect(reopenedDecember.expenses.map(_civilDate), <String>[
+      '2026-12-05',
+      '2026-12-06',
+    ]);
     expect(
-      reopenedDecember.expenses.map((expense) => expense.id),
-      <int>[first.id, third.id],
+      reopenedDecember.totalCents(includePreorders: true),
+      BigInt.from(400),
     );
-    expect(
-      reopenedDecember.expenses.map((expense) => expense.name),
-      <String>['Doublon', 'Autre'],
-    );
-    expect(
-      reopenedDecember.expenses.map(_civilDate),
-      <String>['2026-12-05', '2026-12-06'],
-    );
-    expect(reopenedDecember.totalCents, BigInt.from(400));
 
     final reopenedJanuary = await store!.readMonth(DateTime.utc(2027, 1));
     expect(reopenedJanuary.expenses.single.id, second.id);
@@ -192,19 +202,63 @@ void main() {
     expect(reopenedJanuary.expenses.single.amountCents, 4250);
     expect(_civilDate(reopenedJanuary.expenses.single), '2027-01-01');
     expect(reopenedJanuary.expenses.single.date.isUtc, isTrue);
-    expect(reopenedJanuary.totalCents, BigInt.from(4250));
+    expect(
+      reopenedJanuary.totalCents(includePreorders: true),
+      BigInt.from(4250),
+    );
+  });
+
+  test('keeps a preorder classified through an update and reopen', () async {
+    final preorder = await store!.addPayment(
+      name: 'Figurine',
+      amountCents: 4200,
+      date: DateTime.utc(2026, 12, 20),
+      isPreorder: true,
+    );
+
+    final updated = await store!.updatePayment(
+      payment: preorder,
+      name: 'Figurine corrigée',
+      amountCents: 4500,
+      date: DateTime(2026, 12, 21),
+    );
+
+    expect(updated.id, preorder.id);
+    expect(updated.isPreorder, isTrue);
+    expect(updated.date, DateTime.utc(2026, 12, 21));
+
+    Future<void> expectPreorderMonth() async {
+      final december = await store!.readMonth(DateTime.utc(2026, 12));
+      expect(december.expenses, isEmpty);
+      expect(december.preorders.single.id, preorder.id);
+      expect(december.preorders.single.name, 'Figurine corrigée');
+      expect(december.preorders.single.amountCents, 4500);
+      expect(december.preorders.single.isPreorder, isTrue);
+      expect(december.preorders.single.date, DateTime.utc(2026, 12, 21));
+      expect(december.totalCents(includePreorders: false), BigInt.zero);
+      expect(december.totalCents(includePreorders: true), BigInt.from(4500));
+    }
+
+    await expectPreorderMonth();
+
+    await store!.close();
+    store = await PaymentStore.open(
+      factory: databaseFactoryFfi,
+      path: databasePath,
+    );
+    await expectPreorderMonth();
   });
 
   test('deletes only the selected payment and survives reopen', () async {
     final kept = await store!.addPayment(
       name: 'Doublon',
       amountCents: 100,
-      paidOn: DateTime.utc(2026, 12, 5),
+      date: DateTime.utc(2026, 12, 5),
     );
     final removed = await store!.addPayment(
       name: 'Doublon',
       amountCents: 200,
-      paidOn: DateTime.utc(2026, 12, 5),
+      date: DateTime.utc(2026, 12, 5),
     );
 
     await store!.deletePayment(removed.id);
@@ -213,7 +267,7 @@ void main() {
     expect(december.expenses.map((expense) => expense.id), <int>[kept.id]);
     expect(december.expenses.single.name, 'Doublon');
     expect(december.expenses.single.amountCents, 100);
-    expect(december.totalCents, BigInt.from(100));
+    expect(december.totalCents(includePreorders: true), BigInt.from(100));
 
     await store!.close();
     store = await PaymentStore.open(
@@ -225,108 +279,411 @@ void main() {
     expect(reopenedDecember.expenses.map((expense) => expense.id), <int>[
       kept.id,
     ]);
-    expect(reopenedDecember.totalCents, BigInt.from(100));
+    expect(
+      reopenedDecember.totalCents(includePreorders: true),
+      BigInt.from(100),
+    );
 
     await expectLater(
       store!.updatePayment(
-        id: removed.id,
+        payment: removed,
         name: 'Corrigé',
         amountCents: 4250,
-        paidOn: DateTime.utc(2026, 12, 5),
+        date: DateTime.utc(2026, 12, 5),
       ),
       throwsStateError,
     );
     await expectLater(store!.deletePayment(removed.id), throwsStateError);
 
     final afterFailures = await store!.readMonth(DateTime.utc(2026, 12));
-    expect(afterFailures.expenses.map((expense) => expense.id), <int>[
-      kept.id,
-    ]);
+    expect(afterFailures.expenses.map((expense) => expense.id), <int>[kept.id]);
     expect(afterFailures.expenses.single.name, 'Doublon');
     expect(afterFailures.expenses.single.amountCents, 100);
-    expect(afterFailures.totalCents, BigInt.from(100));
+    expect(afterFailures.totalCents(includePreorders: true), BigInt.from(100));
   });
 
-  test('sums the exact rows as BigInt beyond the signed 64-bit range',
-      () async {
-    await store!.addPayment(
-      name: 'Presque maximum',
-      amountCents: 9223372036854775807,
-      paidOn: DateTime.utc(2026, 12, 2),
+  test(
+    'sums the exact rows as BigInt beyond the signed 64-bit range',
+    () async {
+      await store!.addPayment(
+        name: 'Presque maximum',
+        amountCents: 9223372036854775807,
+        date: DateTime.utc(2026, 12, 2),
+      );
+      await store!.addRecurringCharge(
+        kind: RecurringKind.payment,
+        name: 'Un centime',
+        amountCents: 1,
+        cadence: RecurrenceCadence.monthly,
+        firstChargeOn: DateTime.utc(2026, 12, 2),
+      );
+      await store!.addPayment(
+        name: 'Précommande A',
+        amountCents: 5,
+        date: DateTime.utc(2026, 12, 10),
+        isPreorder: true,
+      );
+      await store!.addPayment(
+        name: 'Précommande B',
+        amountCents: 7,
+        date: DateTime.utc(2026, 12, 11),
+        isPreorder: true,
+      );
+
+      final december = await store!.readMonth(DateTime.utc(2026, 12));
+
+      expect(december.expenses, hasLength(2));
+      expect(december.preorders, hasLength(2));
+      expect(
+        december.totalCents(includePreorders: false),
+        BigInt.parse('9223372036854775808'),
+      );
+      expect(
+        december.totalCents(includePreorders: true),
+        BigInt.parse('9223372036854775820'),
+      );
+    },
+  );
+
+  test('splits preorders from expenses at the month boundaries', () async {
+    final ordinary = await store!.addPayment(
+      name: 'Ordinaire',
+      amountCents: 1000,
+      date: DateTime.utc(2026, 12, 5),
     );
-    await store!.addRecurringCharge(
-      kind: RecurringKind.payment,
-      name: 'Un centime',
+    await store!.addPayment(
+      name: 'Hors mois avant',
       amountCents: 1,
-      cadence: RecurrenceCadence.monthly,
-      firstChargeOn: DateTime.utc(2026, 12, 2),
+      date: DateTime.utc(2026, 11, 30),
+      isPreorder: true,
+    );
+    await store!.addPayment(
+      name: 'Hors mois après',
+      amountCents: 2,
+      date: DateTime.utc(2027, 1, 1),
+      isPreorder: true,
+    );
+    final endOfDecember = await store!.addPayment(
+      name: 'Fin décembre',
+      amountCents: 400,
+      date: DateTime.utc(2026, 12, 31),
+      isPreorder: true,
+    );
+    final startOfDecember = await store!.addPayment(
+      name: 'Début décembre',
+      amountCents: 500,
+      date: DateTime.utc(2026, 12, 1),
+      isPreorder: true,
+    );
+    final tieFirstInserted = await store!.addPayment(
+      name: 'Égal second',
+      amountCents: 600,
+      date: DateTime.utc(2026, 12, 10),
+      isPreorder: true,
+    );
+    final tieSecondInserted = await store!.addPayment(
+      name: 'Égal premier',
+      amountCents: 700,
+      date: DateTime.utc(2026, 12, 10),
+      isPreorder: true,
     );
 
     final december = await store!.readMonth(DateTime.utc(2026, 12));
 
-    expect(december.expenses, hasLength(2));
-    expect(december.totalCents, BigInt.parse('9223372036854775808'));
-  });
-
-  test('preserves a civil date skipped by the current zone across reopen',
-      () async {
-    await store!.addPayment(
-      name: 'Décembre 1994',
-      amountCents: 1234,
-      paidOn: DateTime.utc(1994, 12, 31),
-    );
-    await store!.addPayment(
-      name: 'Novembre 1994',
-      amountCents: 1,
-      paidOn: DateTime.utc(1994, 11, 30),
-    );
-    await store!.addPayment(
-      name: 'Janvier 1995',
-      amountCents: 2,
-      paidOn: DateTime.utc(1995, 1, 1),
-    );
-
-    await store!.close();
-    store = await PaymentStore.open(
-      factory: databaseFactoryFfi,
-      path: databasePath,
-    );
-
-    final december = await store!.readMonth(DateTime.utc(1994, 12));
-
-    expect(december.expenses.map((expense) => expense.name), <String>[
-      'Décembre 1994',
+    expect(december.expenses.map((expense) => expense.id), <int>[ordinary.id]);
+    expect(december.preorders.map((preorder) => preorder.id), <int>[
+      startOfDecember.id,
+      tieFirstInserted.id,
+      tieSecondInserted.id,
+      endOfDecember.id,
     ]);
-    expect(_civilDate(december.expenses.single), '1994-12-31');
-    expect(december.expenses.single.date.isUtc, isTrue);
-    expect(december.totalCents, BigInt.from(1234));
+    expect(december.preorders.map((preorder) => preorder.name), <String>[
+      'Début décembre',
+      'Égal second',
+      'Égal premier',
+      'Fin décembre',
+    ]);
+    expect(december.preorders.map(_civilDate), <String>[
+      '2026-12-01',
+      '2026-12-10',
+      '2026-12-10',
+      '2026-12-31',
+    ]);
+    expect(december.totalCents(includePreorders: false), BigInt.from(1000));
+    expect(december.totalCents(includePreorders: true), BigInt.from(3200));
 
-    final raw = await databaseFactoryFfi.openDatabase(
-      databasePath,
-      options: OpenDatabaseOptions(singleInstance: false, readOnly: true),
-    );
-    try {
-      final rows = await raw.query(
-        'payments',
-        columns: const <String>['paid_on'],
-        where: 'name = ?',
-        whereArgs: <Object?>['Décembre 1994'],
-      );
-      expect(rows.single['paid_on'], '1994-12-31');
-    } finally {
-      await raw.close();
-    }
+    final january = await store!.readMonth(DateTime.utc(2027, 1));
+    expect(january.expenses, isEmpty);
+    expect(january.preorders.single.name, 'Hors mois après');
+    expect(january.totalCents(includePreorders: true), BigInt.from(2));
+
+    final november = await store!.readMonth(DateTime.utc(2026, 11));
+    expect(november.expenses, isEmpty);
+    expect(november.preorders.single.name, 'Hors mois avant');
   });
 
-  test('upgrades a populated v1 ledger and projects mixed dates after reopen',
-      () async {
-    final legacyPath = '${tempDirectory.path}/legacy.db';
-    final legacy = await databaseFactoryFfi.openDatabase(
-      legacyPath,
-      options: OpenDatabaseOptions(
-        version: 1,
-        onCreate: (database, version) async {
-          await database.execute('''
+  test(
+    'preserves a civil date skipped by the current zone across reopen',
+    () async {
+      await store!.addPayment(
+        name: 'Décembre 1994',
+        amountCents: 1234,
+        date: DateTime.utc(1994, 12, 31),
+      );
+      await store!.addPayment(
+        name: 'Novembre 1994',
+        amountCents: 1,
+        date: DateTime.utc(1994, 11, 30),
+      );
+      await store!.addPayment(
+        name: 'Janvier 1995',
+        amountCents: 2,
+        date: DateTime.utc(1995, 1, 1),
+      );
+
+      await store!.close();
+      store = await PaymentStore.open(
+        factory: databaseFactoryFfi,
+        path: databasePath,
+      );
+
+      final december = await store!.readMonth(DateTime.utc(1994, 12));
+
+      expect(december.expenses.map((expense) => expense.name), <String>[
+        'Décembre 1994',
+      ]);
+      expect(_civilDate(december.expenses.single), '1994-12-31');
+      expect(december.expenses.single.date.isUtc, isTrue);
+      expect(december.totalCents(includePreorders: true), BigInt.from(1234));
+
+      final raw = await databaseFactoryFfi.openDatabase(
+        databasePath,
+        options: OpenDatabaseOptions(singleInstance: false, readOnly: true),
+      );
+      try {
+        final rows = await raw.query(
+          'payments',
+          columns: const <String>['paid_on'],
+          where: 'name = ?',
+          whereArgs: <Object?>['Décembre 1994'],
+        );
+        expect(rows.single['paid_on'], '1994-12-31');
+      } finally {
+        await raw.close();
+      }
+    },
+  );
+
+  test(
+    'upgrades a populated v1 ledger and projects mixed dates after reopen',
+    () async {
+      final legacyPath = '${tempDirectory.path}/legacy.db';
+      await _createLegacyDatabase(
+        path: legacyPath,
+        schemaVersion: 1,
+        payments: <Map<String, Object?>>[
+          <String, Object?>{
+            'id': 1,
+            'name': 'Doublon',
+            'amount_cents': 250,
+            'paid_on': '2027-02-28',
+          },
+        ],
+      );
+
+      await store!.close();
+      store = null;
+      Future<PaymentStore> openLegacy() =>
+          PaymentStore.open(factory: databaseFactoryFfi, path: legacyPath);
+      store = await openLegacy();
+
+      expect(await store!.readIncludePreorders(), isTrue);
+
+      final february = DateTime(2027, 2, 12);
+      final retained = await store!.readMonth(february);
+      expect(retained.expenses.single, isA<Payment>());
+      expect(retained.expenses.single.id, 1);
+      expect(retained.expenses.single.date, DateTime.utc(2027, 2, 28));
+      expect((retained.expenses.single as Payment).isPreorder, isFalse);
+      expect(retained.preorders, isEmpty);
+      expect(retained.totalCents(includePreorders: true), BigInt.from(250));
+
+      final monthly = await store!.addRecurringCharge(
+        kind: RecurringKind.subscription,
+        name: 'Doublon',
+        amountCents: 1250,
+        cadence: RecurrenceCadence.monthly,
+        firstChargeOn: DateTime(2027, 1, 31, 23),
+      );
+      expect(monthly.id, 1);
+      expect(monthly.firstChargeOn, DateTime.utc(2027, 1, 31));
+      final yearly = await store!.addRecurringCharge(
+        kind: RecurringKind.payment,
+        name: 'Annuel',
+        amountCents: 100,
+        cadence: RecurrenceCadence.yearly,
+        firstChargeOn: DateTime.utc(2027, 2, 28),
+      );
+      await store!.addRecurringCharge(
+        kind: RecurringKind.payment,
+        name: 'Futur',
+        amountCents: 300,
+        cadence: RecurrenceCadence.monthly,
+        firstChargeOn: DateTime.utc(2027, 3, 1),
+      );
+      await store!.addRecurringCharge(
+        kind: RecurringKind.subscription,
+        name: 'Janvier',
+        amountCents: 800,
+        cadence: RecurrenceCadence.yearly,
+        firstChargeOn: DateTime.utc(2026, 1, 28),
+      );
+
+      Future<void> expectFebruaryLedger() async {
+        final ledger = await store!.readMonth(february);
+        expect(ledger.expenses, [
+          isA<Payment>().having((expense) => expense.id, 'id', 1),
+          isA<RecurringOccurrence>()
+              .having((expense) => expense.id, 'id', monthly.id)
+              .having(
+                (expense) => expense.charge.kind,
+                'kind',
+                RecurringKind.subscription,
+              )
+              .having(
+                (expense) => expense.charge.cadence,
+                'cadence',
+                RecurrenceCadence.monthly,
+              )
+              .having(
+                (expense) => expense.charge.firstChargeOn,
+                'anchor',
+                DateTime.utc(2027, 1, 31),
+              ),
+          isA<RecurringOccurrence>()
+              .having((expense) => expense.id, 'id', yearly.id)
+              .having(
+                (expense) => expense.charge.kind,
+                'kind',
+                RecurringKind.payment,
+              )
+              .having(
+                (expense) => expense.charge.cadence,
+                'cadence',
+                RecurrenceCadence.yearly,
+              ),
+        ]);
+        expect(ledger.expenses.map((expense) => expense.name), [
+          'Doublon',
+          'Doublon',
+          'Annuel',
+        ]);
+        expect(ledger.expenses.map(_civilDate), List.filled(3, '2027-02-28'));
+        expect(ledger.preorders, isEmpty);
+        expect(ledger.totalCents(includePreorders: true), BigInt.from(1600));
+      }
+
+      await expectFebruaryLedger();
+      await expectFebruaryLedger();
+      await store!.close();
+      store = null;
+      store = await openLegacy();
+      await expectFebruaryLedger();
+
+      final march = await store!.readMonth(DateTime.utc(2027, 3));
+      expect(march.expenses.map(_civilDate), ['2027-03-01', '2027-03-31']);
+      expect(march.expenses.last.name, 'Doublon');
+    },
+  );
+
+  test(
+    'upgrades a populated v2 ledger and keeps a preorder preference',
+    () async {
+      final legacyPath = '${tempDirectory.path}/legacy_v2.db';
+      await _createLegacyDatabase(
+        path: legacyPath,
+        schemaVersion: 2,
+        payments: <Map<String, Object?>>[
+          <String, Object?>{
+            'id': 1,
+            'name': 'Ordinaire',
+            'amount_cents': 250,
+            'paid_on': '2026-12-05',
+          },
+        ],
+        recurring: <Map<String, Object?>>[
+          <String, Object?>{
+            'id': 1,
+            'kind': 'payment',
+            'name': 'Récurrent dû',
+            'amount_cents': 1250,
+            'cadence': 'monthly',
+            'first_charge_on': '2026-11-05',
+          },
+        ],
+      );
+
+      await store!.close();
+      store = null;
+      Future<PaymentStore> openLegacy() =>
+          PaymentStore.open(factory: databaseFactoryFfi, path: legacyPath);
+      store = await openLegacy();
+
+      expect(await store!.readIncludePreorders(), isTrue);
+
+      final december = await store!.readMonth(DateTime.utc(2026, 12));
+      expect(december.expenses, [
+        isA<Payment>().having((expense) => expense.id, 'id', 1),
+        isA<RecurringOccurrence>()
+            .having((expense) => expense.id, 'id', 1)
+            .having(
+              (expense) => expense.charge.kind,
+              'kind',
+              RecurringKind.payment,
+            ),
+      ]);
+      expect(december.expenses.map(_civilDate), ['2026-12-05', '2026-12-05']);
+      expect(december.preorders, isEmpty);
+      expect(december.totalCents(includePreorders: true), BigInt.from(1500));
+
+      final preorder = await store!.addPayment(
+        name: 'Précommande décembre',
+        amountCents: 799,
+        date: DateTime.utc(2026, 12, 12),
+        isPreorder: true,
+      );
+      await store!.setIncludePreorders(false);
+
+      await store!.close();
+      store = null;
+      store = await openLegacy();
+
+      expect(await store!.readIncludePreorders(), isFalse);
+
+      final reopened = await store!.readMonth(DateTime.utc(2026, 12));
+      expect(reopened.expenses.map((expense) => expense.id), <int>[1, 1]);
+      expect(reopened.preorders.single.id, preorder.id);
+      expect(reopened.preorders.single.name, 'Précommande décembre');
+      expect(reopened.preorders.single.isPreorder, isTrue);
+      expect(_civilDate(reopened.preorders.single), '2026-12-12');
+      expect(reopened.totalCents(includePreorders: false), BigInt.from(1500));
+      expect(reopened.totalCents(includePreorders: true), BigInt.from(2299));
+    },
+  );
+}
+
+Future<void> _createLegacyDatabase({
+  required String path,
+  required int schemaVersion,
+  required List<Map<String, Object?>> payments,
+  List<Map<String, Object?>> recurring = const <Map<String, Object?>>[],
+}) async {
+  final database = await databaseFactoryFfi.openDatabase(
+    path,
+    options: OpenDatabaseOptions(
+      version: schemaVersion,
+      onCreate: (database, version) async {
+        await database.execute('''
 CREATE TABLE payments(
   id INTEGER PRIMARY KEY,
   name TEXT NOT NULL,
@@ -334,103 +691,37 @@ CREATE TABLE payments(
   paid_on TEXT NOT NULL
 )
 ''');
-          await database.execute(
-            'CREATE INDEX payments_paid_on ON payments(paid_on)',
-          );
-        },
-      ),
-    );
-    try {
-      await legacy.insert('payments', <String, Object?>{
-        'id': 1,
-        'name': 'Doublon',
-        'amount_cents': 250,
-        'paid_on': '2027-02-28',
-      });
-    } finally {
-      await legacy.close();
+        await database.execute(
+          'CREATE INDEX payments_paid_on ON payments(paid_on)',
+        );
+        if (schemaVersion < 2) return;
+        await database.execute('''
+CREATE TABLE recurring_charges(
+  id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL CHECK(kind IN ('payment','subscription')),
+  name TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL CHECK(amount_cents > 0),
+  cadence TEXT NOT NULL CHECK(cadence IN ('monthly','yearly')),
+  first_charge_on TEXT NOT NULL
+)
+''');
+        await database.execute(
+          'CREATE INDEX recurring_charges_first_charge_on '
+          'ON recurring_charges(first_charge_on)',
+        );
+      },
+    ),
+  );
+  try {
+    for (final payment in payments) {
+      await database.insert('payments', payment);
     }
-
-    await store!.close();
-    store = null;
-    Future<PaymentStore> openLegacy() =>
-        PaymentStore.open(factory: databaseFactoryFfi, path: legacyPath);
-    store = await openLegacy();
-
-    final february = DateTime(2027, 2, 12);
-    final retained = await store!.readMonth(february);
-    expect(retained.expenses.single, isA<Payment>());
-    expect(retained.expenses.single.id, 1);
-    expect(retained.expenses.single.date, DateTime.utc(2027, 2, 28));
-    expect(retained.totalCents, BigInt.from(250));
-
-    final monthly = await store!.addRecurringCharge(
-      kind: RecurringKind.subscription,
-      name: 'Doublon',
-      amountCents: 1250,
-      cadence: RecurrenceCadence.monthly,
-      firstChargeOn: DateTime(2027, 1, 31, 23),
-    );
-    expect(monthly.id, 1);
-    expect(monthly.firstChargeOn, DateTime.utc(2027, 1, 31));
-    final yearly = await store!.addRecurringCharge(
-      kind: RecurringKind.payment,
-      name: 'Annuel',
-      amountCents: 100,
-      cadence: RecurrenceCadence.yearly,
-      firstChargeOn: DateTime.utc(2027, 2, 28),
-    );
-    await store!.addRecurringCharge(
-      kind: RecurringKind.payment,
-      name: 'Futur',
-      amountCents: 300,
-      cadence: RecurrenceCadence.monthly,
-      firstChargeOn: DateTime.utc(2027, 3, 1),
-    );
-    await store!.addRecurringCharge(
-      kind: RecurringKind.subscription,
-      name: 'Janvier',
-      amountCents: 800,
-      cadence: RecurrenceCadence.yearly,
-      firstChargeOn: DateTime.utc(2026, 1, 28),
-    );
-
-    Future<void> expectFebruaryLedger() async {
-      final ledger = await store!.readMonth(february);
-      expect(ledger.expenses, [
-        isA<Payment>().having((expense) => expense.id, 'id', 1),
-        isA<RecurringOccurrence>()
-            .having((expense) => expense.id, 'id', monthly.id)
-            .having((expense) => expense.charge.kind, 'kind',
-                RecurringKind.subscription)
-            .having((expense) => expense.charge.cadence, 'cadence',
-                RecurrenceCadence.monthly)
-            .having((expense) => expense.charge.firstChargeOn, 'anchor',
-                DateTime.utc(2027, 1, 31)),
-        isA<RecurringOccurrence>()
-            .having((expense) => expense.id, 'id', yearly.id)
-            .having((expense) => expense.charge.kind, 'kind',
-                RecurringKind.payment)
-            .having((expense) => expense.charge.cadence, 'cadence',
-                RecurrenceCadence.yearly),
-      ]);
-      expect(ledger.expenses.map((expense) => expense.name),
-          ['Doublon', 'Doublon', 'Annuel']);
-      expect(ledger.expenses.map(_civilDate), List.filled(3, '2027-02-28'));
-      expect(ledger.totalCents, BigInt.from(1600));
+    for (final charge in recurring) {
+      await database.insert('recurring_charges', charge);
     }
-
-    await expectFebruaryLedger();
-    await expectFebruaryLedger();
-    await store!.close();
-    store = null;
-    store = await openLegacy();
-    await expectFebruaryLedger();
-
-    final march = await store!.readMonth(DateTime.utc(2027, 3));
-    expect(march.expenses.map(_civilDate), ['2027-03-01', '2027-03-31']);
-    expect(march.expenses.last.name, 'Doublon');
-  });
+  } finally {
+    await database.close();
+  }
 }
 
 String _civilDate(LedgerExpense expense) {
