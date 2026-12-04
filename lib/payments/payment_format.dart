@@ -1,6 +1,8 @@
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:intl/intl.dart';
 
+import 'recurrence.dart';
+
 /// French copy shared by the payment screens.
 const String kPaymentAmountLabel = 'Montant (€)';
 const String kPaymentAmountPlaceholder = '0,00';
@@ -8,8 +10,14 @@ const String kInvalidPaymentNameMessage = 'Indiquez un nom.';
 const String kInvalidPaymentAmountMessage =
     'Indiquez un montant supérieur à zéro.';
 const String kPaymentTypeLabel = 'Paiement';
+const String kSubscriptionTypeLabel = 'Abonnement';
 const String kOneOffRecurrenceLabel = 'Une seule fois';
 const String kOneOffRecurrenceSummaryLabel = 'Ponctuelle';
+
+String formatRecurringCadence(RecurrenceCadence cadence) => switch (cadence) {
+  RecurrenceCadence.monthly => 'Mensuelle',
+  RecurrenceCadence.yearly => 'Annuelle',
+};
 
 const String _narrowNoBreakSpace = '\u202f';
 const String _noBreakSpace = '\u00a0';
@@ -75,10 +83,12 @@ int? parsePaymentAmount(String text) {
     }
   }
 
-  final wholeText =
-      separatorIndex == -1 ? input : input.substring(0, separatorIndex);
-  final fractionText =
-      separatorIndex == -1 ? '' : input.substring(separatorIndex + 1);
+  final wholeText = separatorIndex == -1
+      ? input
+      : input.substring(0, separatorIndex);
+  final fractionText = separatorIndex == -1
+      ? ''
+      : input.substring(separatorIndex + 1);
 
   if (separatorIndex != -1) {
     if (fractionText.isEmpty || fractionText.length > 2) {

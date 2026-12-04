@@ -6,6 +6,7 @@ import 'payment.dart';
 import 'payment_format.dart';
 import 'payment_page_parts.dart';
 import 'payment_store.dart';
+import 'recurrence.dart';
 
 class PaymentDetailPage extends StatefulWidget {
   const PaymentDetailPage({
@@ -172,49 +173,39 @@ class _PaymentDetailPageState extends State<PaymentDetailPage> {
 
   Widget _buildDetail(BuildContext context) {
     final payment = _payment;
+    final colors = HaloColors.of(context);
     return PaymentPageLayout(
       onBack: _deleting ? null : _back,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          PaymentHeading(
-            eyebrow: kPaymentTypeLabel,
-            title: payment.name,
-            focusNode: _titleFocus,
-          ),
-          if (_saved)
-            Padding(
-              padding: const EdgeInsets.only(top: 10),
-              child: Semantics(
-                key: ObjectKey(payment),
-                container: true,
-                liveRegion: true,
-                child: Text(
-                  'Fiche enregistrée.',
-                  style: TextStyle(color: HaloColors.of(context).soft),
+      child: _DetailContent(
+        eyebrow: kPaymentTypeLabel,
+        title: payment.name,
+        amountCents: payment.amountCents,
+        titleFocus: _titleFocus,
+        status: _saved
+            ? Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Semantics(
+                  key: ObjectKey(payment),
+                  container: true,
+                  liveRegion: true,
+                  child: Text(
+                    'Fiche enregistrée.',
+                    style: TextStyle(color: colors.soft),
+                  ),
                 ),
-              ),
-            ),
-          Padding(
-            padding: const EdgeInsets.only(top: 14, bottom: 26),
-            child: Text(
-              formatPaymentAmount(BigInt.from(payment.amountCents)),
-              style: HaloTypography.detailTotal(context, HaloColors.of(context)),
-            ),
+              )
+            : null,
+        rows: [
+          const PaymentProperty(
+            label: paymentRecurrenceLabel,
+            value: kOneOffRecurrenceSummaryLabel,
           ),
-          PaymentProperties(
-            rows: [
-              const PaymentProperty(
-                label: paymentRecurrenceLabel,
-                value: kOneOffRecurrenceSummaryLabel,
-              ),
-              PaymentProperty(
-                label: paymentDateLabel,
-                value: formatPaymentLongDate(payment.paidOn),
-              ),
-            ],
+          PaymentProperty(
+            label: paymentDateLabel,
+            value: formatPaymentLongDate(payment.paidOn),
           ),
-          const SizedBox(height: 17),
+        ],
+        actions: [
           HaloPrimaryButton(
             label: 'Modifier',
             icon: const Icon(Icons.edit_outlined),
@@ -238,12 +229,91 @@ class _PaymentDetailPageState extends State<PaymentDetailPage> {
                 liveRegion: true,
                 child: Text(
                   'Impossible de supprimer le paiement.',
-                  style: TextStyle(color: HaloColors.of(context).error),
+                  style: TextStyle(color: colors.error),
                 ),
               ),
             ),
         ],
       ),
+    );
+  }
+}
+
+class RecurringChargeDetailPage extends StatelessWidget {
+  const RecurringChargeDetailPage({required this.occurrence, super.key});
+
+  final RecurringOccurrence occurrence;
+
+  @override
+  Widget build(BuildContext context) {
+    final charge = occurrence.charge;
+    final isSubscription = charge.kind == RecurringKind.subscription;
+    return PaymentPageLayout(
+      onBack: () {
+        if (ModalRoute.of(context)?.isCurrent == true) {
+          Navigator.of(context).pop<void>();
+        }
+      },
+      child: _DetailContent(
+        eyebrow: isSubscription ? kSubscriptionTypeLabel : kPaymentTypeLabel,
+        title: charge.name,
+        amountCents: charge.amountCents,
+        rows: [
+          PaymentProperty(
+            label: paymentRecurrenceLabel,
+            value: formatRecurringCadence(charge.cadence),
+          ),
+          if (isSubscription)
+            PaymentProperty(
+              label: firstChargeDateLabel,
+              value: formatPaymentLongDate(charge.firstChargeOn),
+            ),
+          PaymentProperty(
+            label: isSubscription ? 'Échéance ce mois-ci' : paymentDateLabel,
+            value: formatPaymentLongDate(occurrence.date),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DetailContent extends StatelessWidget {
+  const _DetailContent({
+    required this.eyebrow,
+    required this.title,
+    required this.amountCents,
+    required this.rows,
+    this.titleFocus,
+    this.status,
+    this.actions = const [],
+  });
+
+  final String eyebrow;
+  final String title;
+  final int amountCents;
+  final List<PaymentProperty> rows;
+  final FocusNode? titleFocus;
+  final Widget? status;
+  final List<Widget> actions;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        PaymentHeading(eyebrow: eyebrow, title: title, focusNode: titleFocus),
+        ?status,
+        Padding(
+          padding: const EdgeInsets.only(top: 14, bottom: 26),
+          child: Text(
+            formatPaymentAmount(BigInt.from(amountCents)),
+            style: HaloTypography.detailTotal(context, HaloColors.of(context)),
+          ),
+        ),
+        PaymentProperties(rows: rows),
+        if (actions.isNotEmpty) ...[const SizedBox(height: 17), ...actions],
+      ],
     );
   }
 }

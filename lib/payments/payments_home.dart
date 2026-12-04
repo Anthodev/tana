@@ -7,6 +7,7 @@ import '../halo/halo.dart';
 import 'payment.dart';
 import 'payment_format.dart';
 import 'payment_store.dart';
+import 'recurrence.dart';
 
 /// Opens the durable payment store owned by the Home screen.
 typedef PaymentStoreOpener = Future<PaymentStore> Function();
@@ -22,25 +23,26 @@ class PaymentsHomePage extends StatefulWidget {
     required this.openStore,
     this.now = DateTime.now,
     required this.onAddPayment,
-    required this.onOpenPayment,
+    required this.onOpenExpense,
   });
 
   final PaymentStoreOpener openStore;
   final DateTime Function() now;
 
-  /// Opens the add route and refreshes the month when it returns a payment.
-  final Future<Payment?> Function(PaymentStore store) onAddPayment;
+  /// Opens the add route and refreshes the month when it reports a committed
+  /// save.
+  final Future<bool?> Function(PaymentStore store) onAddPayment;
 
-  /// Opens the detail route for a saved payment.
+  /// Opens the detail route for a ledger expense.
   ///
   /// The detail reports committed writes through `onChanged`, after which the
   /// month must be read again.
   final Future<void> Function(
     PaymentStore store,
-    Payment payment,
+    LedgerExpense expense,
     Future<void> Function() onChanged,
   )
-  onOpenPayment;
+  onOpenExpense;
 
   @override
   State<PaymentsHomePage> createState() => _PaymentsHomePageState();
@@ -59,8 +61,8 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
   bool _foreground = true;
   bool _routeWasCurrent = true;
   DateTime? _month;
-  MonthPayments? _monthPayments;
-  Future<MonthPayments>? _activeRead;
+  MonthExpenses? _monthExpenses;
+  Future<MonthExpenses>? _activeRead;
   Timer? _boundaryTimer;
   Timer? _savedTimer;
   bool _saved = false;
@@ -181,8 +183,8 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
     _activeRead = future;
     setState(() {
       _month = month;
-      if (monthChanged || _monthPayments == null || recovering || invalidate) {
-        _monthPayments = null;
+      if (monthChanged || _monthExpenses == null || recovering || invalidate) {
+        _monthExpenses = null;
         _loading = true;
       }
       _readingFailed = false;
@@ -190,7 +192,7 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
     return _completeRead(future);
   }
 
-  Future<void> _completeRead(Future<MonthPayments> future) async {
+  Future<void> _completeRead(Future<MonthExpenses> future) async {
     try {
       final result = await future;
       if (!mounted || !identical(_activeRead, future)) {
@@ -198,7 +200,7 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
       }
       _activeRead = null;
       setState(() {
-        _monthPayments = result;
+        _monthExpenses = result;
         _loading = false;
         _readingFailed = false;
       });
@@ -259,11 +261,11 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
       _saved = false;
     });
     try {
-      final payment = await widget.onAddPayment(store);
+      final saved = await widget.onAddPayment(store);
       if (!mounted) {
         return;
       }
-      if (payment != null) {
+      if (saved == true) {
         _showSaved();
         await _readMonth();
       }
@@ -274,16 +276,16 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
     }
   }
 
-  Future<void> _handleOpenPayment(Payment payment) async {
+  Future<void> _handleOpenExpense(LedgerExpense expense) async {
     final store = _store;
     if (store == null || _detailOpen) {
       return;
     }
     _detailOpen = true;
     try {
-      await widget.onOpenPayment(
+      await widget.onOpenExpense(
         store,
-        payment,
+        expense,
         () => _readMonth(invalidate: true),
       );
     } finally {
@@ -303,7 +305,7 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
   Widget build(BuildContext context) {
     final colors = HaloColors.of(context);
     final month = _month ?? _monthOf(widget.now());
-    final data = _monthPayments;
+    final data = _monthExpenses;
     final hasFailed = _openingFailed || _readingFailed;
     return HaloScaffold(
       child: HaloContent(
@@ -387,13 +389,13 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
               const SizedBox(height: 24),
               _SectionHeader(
                 title: 'Dépenses',
-                count: data.payments.length,
+                count: data.expenses.length,
                 colors: colors,
               ),
               _ExpensePanel(
-                payments: data.payments,
+                expenses: data.expenses,
                 colors: colors,
-                onOpenPayment: _handleOpenPayment,
+                onOpenExpense: _handleOpenExpense,
               ),
             ],
           ],
@@ -527,20 +529,20 @@ class _SectionHeader extends StatelessWidget {
 
 class _ExpensePanel extends StatelessWidget {
   const _ExpensePanel({
-    required this.payments,
+    required this.expenses,
     required this.colors,
-    required this.onOpenPayment,
+    required this.onOpenExpense,
   });
 
-  final List<Payment> payments;
+  final List<LedgerExpense> expenses;
   final HaloColors colors;
-  final void Function(Payment payment) onOpenPayment;
+  final void Function(LedgerExpense expense) onOpenExpense;
 
   @override
   Widget build(BuildContext context) {
     return HaloPanel(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-      child: payments.isEmpty
+      child: expenses.isEmpty
           ? Padding(
               padding: const EdgeInsets.symmetric(vertical: 12),
               child: Text(
@@ -552,35 +554,42 @@ class _ExpensePanel extends StatelessWidget {
               children: <Widget>[
                 for (
                   var index = 0;
-                  index < payments.length;
+                  index < expenses.length;
                   index++
                 ) ...<Widget>[
                   _ExpenseRow(
-                    payment: payments[index],
+                    key: ValueKey<String>(_rowKey(expenses[index])),
+                    expense: expenses[index],
                     colors: colors,
                     first: index == 0,
-                    last: index == payments.length - 1,
-                    onTap: () => onOpenPayment(payments[index]),
+                    last: index == expenses.length - 1,
+                    onTap: () => onOpenExpense(expenses[index]),
                   ),
-                  if (index != payments.length - 1)
+                  if (index != expenses.length - 1)
                     HaloWaveSeparator(color: colors.line),
                 ],
               ],
             ),
     );
   }
+
+  static String _rowKey(LedgerExpense expense) {
+    final source = expense is RecurringOccurrence ? 'recurring' : 'one-off';
+    return '$source:${expense.id}';
+  }
 }
 
 class _ExpenseRow extends StatefulWidget {
   const _ExpenseRow({
-    required this.payment,
+    super.key,
+    required this.expense,
     required this.colors,
     required this.first,
     required this.last,
     required this.onTap,
   });
 
-  final Payment payment;
+  final LedgerExpense expense;
   final HaloColors colors;
   final bool first;
   final bool last;
@@ -598,7 +607,13 @@ class _ExpenseRowState extends State<_ExpenseRow> {
   @override
   Widget build(BuildContext context) {
     final colors = widget.colors;
-    final payment = widget.payment;
+    final expense = widget.expense;
+    final isSubscription =
+        expense is RecurringOccurrence &&
+        expense.charge.kind == RecurringKind.subscription;
+    final typeLabel = isSubscription
+        ? kSubscriptionTypeLabel
+        : kPaymentTypeLabel;
     final highlighted = _hovered || _focused;
     // In dark theme the hover background is date-face; secondary text then
     // drops below 4.5:1, so it switches to ink while hovered or focused.
@@ -609,10 +624,10 @@ class _ExpenseRowState extends State<_ExpenseRow> {
       top: Radius.circular(widget.first ? 13 : 0),
       bottom: Radius.circular(widget.last ? 13 : 0),
     );
-    final amount = formatPaymentAmount(BigInt.from(payment.amountCents));
+    final amount = formatPaymentAmount(BigInt.from(expense.amountCents));
     final label =
-        '${formatPaymentShortDate(payment.paidOn)}, ${payment.name}, '
-        '$kPaymentTypeLabel, $amount';
+        '${formatPaymentShortDate(expense.date)}, ${expense.name}, '
+        '$typeLabel, $amount';
 
     return Semantics(
       container: true,
@@ -672,7 +687,7 @@ class _ExpenseRowState extends State<_ExpenseRow> {
                   child: Padding(
                     padding: const EdgeInsets.only(top: 1),
                     child: Text(
-                      formatPaymentShortDate(payment.paidOn),
+                      formatPaymentShortDate(expense.date),
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
@@ -689,7 +704,7 @@ class _ExpenseRowState extends State<_ExpenseRow> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
                       Text(
-                        payment.name,
+                        expense.name,
                         style: TextStyle(
                           fontSize: 14,
                           fontWeight: FontWeight.w600,
@@ -703,7 +718,9 @@ class _ExpenseRowState extends State<_ExpenseRow> {
                         children: <Widget>[
                           ExcludeSemantics(
                             child: Icon(
-                              Icons.shopping_bag_outlined,
+                              isSubscription
+                                  ? Icons.repeat
+                                  : Icons.shopping_bag_outlined,
                               size: 14,
                               color: secondary,
                             ),
@@ -711,7 +728,7 @@ class _ExpenseRowState extends State<_ExpenseRow> {
                           const SizedBox(width: 4),
                           Flexible(
                             child: Text(
-                              kPaymentTypeLabel,
+                              typeLabel,
                               style: TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w400,
