@@ -1,6 +1,9 @@
+import 'dart:typed_data';
+
 import 'package:material_ui/material_ui.dart' show ThemeMode;
 import 'package:sqflite/sqflite.dart';
 
+import 'dashboard_icons.dart';
 import 'expense_source.dart';
 import 'payment.dart';
 import 'recurrence.dart';
@@ -13,7 +16,8 @@ class PaymentStore {
   static const String _preferencesTable = 'ledger_preferences';
   static const String _appearanceTable = 'appearance_preferences';
   static const String _sourcesTable = 'expense_sources';
-  static const int _schemaVersion = 5;
+  static const String _sourceLogosTable = 'selected_source_logos';
+  static const int _schemaVersion = 7;
 
   final Database _database;
 
@@ -45,6 +49,8 @@ CREATE TABLE payments(
           await _createLedgerPreferences(database);
           await _createAppearancePreferences(database);
           await _createExpenseSources(database);
+          await _addSourceLogo(database);
+          await _createSelectedSourceLogos(database);
         },
         onUpgrade: (database, oldVersion, newVersion) async {
           if (oldVersion < 2) await _createRecurringCharges(database);
@@ -57,6 +63,8 @@ CREATE TABLE payments(
           }
           if (oldVersion < 4) await _createAppearancePreferences(database);
           if (oldVersion < 5) await _createExpenseSources(database);
+          if (oldVersion < 6) await _addSourceLogo(database);
+          if (oldVersion < 7) await _createSelectedSourceLogos(database);
         },
       ),
     );
@@ -131,10 +139,52 @@ CREATE TABLE expense_sources(
     }
   }
 
+  static Future<void> _addSourceLogo(Database database) async {
+    await database.execute(
+      'ALTER TABLE $_sourcesTable ADD COLUMN logo_id TEXT',
+    );
+  }
+
+  static Future<void> _createSelectedSourceLogos(Database database) async {
+    await database.execute('''
+CREATE TABLE $_sourceLogosTable(
+  id TEXT NOT NULL PRIMARY KEY,
+  png BLOB NOT NULL
+)
+''');
+    await database.execute(
+      'CREATE INDEX ${_sourcesTable}_logo_id ON $_sourcesTable(logo_id)',
+    );
+    const pruneUnreferencedLogo =
+        '''
+  DELETE FROM $_sourceLogosTable
+  WHERE id = OLD.logo_id
+    AND NOT EXISTS (
+      SELECT 1 FROM $_sourcesTable WHERE logo_id = OLD.logo_id
+    );
+''';
+    await database.execute('''
+CREATE TRIGGER prune_source_logo_after_update
+AFTER UPDATE OF logo_id ON $_sourcesTable
+WHEN OLD.logo_id IS NOT NULL AND NEW.logo_id IS NOT OLD.logo_id
+BEGIN
+$pruneUnreferencedLogo
+END
+''');
+    await database.execute('''
+CREATE TRIGGER prune_source_logo_after_delete
+AFTER DELETE ON $_sourcesTable
+WHEN OLD.logo_id IS NOT NULL
+BEGIN
+$pruneUnreferencedLogo
+END
+''');
+  }
+
   Future<List<ExpenseSource>> listCustomSources() async {
     final rows = await _database.query(
       _sourcesTable,
-      columns: const <String>['id', 'name', 'is_builtin'],
+      columns: const <String>['id', 'name', 'is_builtin', 'logo_id'],
       where: 'is_builtin = 0',
       orderBy: 'name_key, id',
     );
@@ -144,22 +194,35 @@ CREATE TABLE expense_sources(
           id: row['id'] as int,
           name: row['name'] as String,
           isBuiltIn: false,
+          logoId: row['logo_id'] as String?,
         ),
     ];
   }
 
-  Future<ExpenseSource> createSource(String name) async {
+  Future<ExpenseSource> createSource(
+    String name, {
+    String? logoId,
+    Uint8List? logoBytes,
+  }) async {
     final label = name.trim();
     if (label.isEmpty) {
       throw const SourceNameException(SourceNameProblem.blank);
     }
     try {
-      final id = await _database.insert(_sourcesTable, <String, Object?>{
-        'name': label,
-        'name_key': label.toLowerCase(),
-        'is_builtin': 0,
+      final id = await _writeSourceLogo(logoId, logoBytes, (database) {
+        return database.insert(_sourcesTable, <String, Object?>{
+          'name': label,
+          'name_key': label.toLowerCase(),
+          'is_builtin': 0,
+          'logo_id': logoId,
+        });
       });
-      return ExpenseSource(id: id, name: label, isBuiltIn: false);
+      return ExpenseSource(
+        id: id,
+        name: label,
+        isBuiltIn: false,
+        logoId: logoId,
+      );
     } on DatabaseException catch (error) {
       final resultCode = error.getResultCode();
       if (resultCode != _sqliteConstraint &&
@@ -171,6 +234,72 @@ CREATE TABLE expense_sources(
       }
       rethrow;
     }
+  }
+
+  Future<bool> updateCustomSourceLogo(
+    int id, {
+    required String? logoId,
+    Uint8List? logoBytes,
+  }) async {
+    final updated = await _writeSourceLogo(logoId, logoBytes, (database) {
+      return database.update(
+        _sourcesTable,
+        <String, Object?>{'logo_id': logoId},
+        where: 'id = ? AND is_builtin = 0',
+        whereArgs: <Object?>[id],
+      );
+    });
+    return updated > 0;
+  }
+
+  Future<int> _writeSourceLogo(
+    String? logoId,
+    Uint8List? logoBytes,
+    Future<int> Function(DatabaseExecutor) write,
+  ) {
+    if (logoId == null || !DashboardIcon.isStoredId(logoId)) {
+      if (logoBytes != null) {
+        throw ArgumentError('Logo bytes require a Dashboard Icons ID.');
+      }
+      return write(_database);
+    }
+    if (logoBytes != null && logoBytes.isEmpty) {
+      throw ArgumentError('Logo bytes must not be empty.');
+    }
+
+    return _database.transaction((transaction) async {
+      final result = await write(transaction);
+      if (result == 0) return result;
+
+      if (logoBytes != null) {
+        await transaction.insert(_sourceLogosTable, <String, Object?>{
+          'id': logoId,
+          'png': logoBytes,
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      } else {
+        final rows = await transaction.query(
+          _sourceLogosTable,
+          columns: const <String>['id'],
+          where: 'id = ?',
+          whereArgs: <Object?>[logoId],
+        );
+        if (rows.isEmpty) {
+          throw ArgumentError('A downloaded logo requires local PNG bytes.');
+        }
+      }
+      return result;
+    });
+  }
+
+  Future<Uint8List?> loadSourceLogo(String logoId) async {
+    if (!DashboardIcon.isStoredId(logoId)) return null;
+    final rows = await _database.query(
+      _sourceLogosTable,
+      columns: const <String>['png'],
+      where: 'id = ?',
+      whereArgs: <Object?>[logoId],
+    );
+    return rows.isEmpty ? null : rows.single['png'] as Uint8List;
   }
 
   Future<bool> deleteCustomSource(int id) async {

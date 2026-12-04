@@ -1,0 +1,14 @@
+[
+  {
+    "id": "debian-open-logo",
+    "slug": "debian-linux",
+    "name": "Debian",
+    "aliases": ["Debian GNU/Linux"]
+  },
+  {
+    "id": "jellyfin-mark",
+    "slug": "jellyfin",
+    "name": "Jellyfin",
+    "aliases": []
+  }
+]

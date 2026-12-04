@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart' show ThemeMode;
 import 'package:flutter_test/flutter_test.dart';
@@ -100,7 +101,12 @@ void main() {
   test(
     'keeps source snapshots through catalog deletion and totals intact',
     () async {
-      final fnac = await store!.createSource('Fnac');
+      const logoId = 'dashboard-icons:fnac';
+      final fnac = await store!.createSource(
+        'Fnac',
+        logoId: logoId,
+        logoBytes: Uint8List.fromList([1, 2, 3]),
+      );
       final casque = await store!.addPayment(
         name: 'Casque',
         amountCents: 1250,
@@ -182,6 +188,7 @@ void main() {
         path: databasePath,
       );
 
+      expect(await store!.loadSourceLogo(logoId), isNull);
       final december = await store!.readMonth(DateTime.utc(2026, 12));
       expect(december.totalCents(includePreorders: false), BigInt.from(2050));
       expect(december.totalCents(includePreorders: true), BigInt.from(4050));
@@ -1071,6 +1078,349 @@ void main() {
     expect((await store!.listCustomSources()).single.id, created.id);
     await expectUnassociatedLedger();
   });
+
+  test('persists a logo on a freshly created source across reopen', () async {
+    final created = await store!.createSource(
+      '  Mon serveur  ',
+      logoId: 'jellyfin-mark',
+    );
+    expect(created.id, greaterThan(3));
+    expect(created.name, 'Mon serveur');
+    expect(created.logoId, 'jellyfin-mark');
+    expect((await store!.listCustomSources()).single.logoId, 'jellyfin-mark');
+
+    await store!.close();
+    store = await PaymentStore.open(
+      factory: databaseFactoryFfi,
+      path: databasePath,
+    );
+
+    final reloaded = (await store!.listCustomSources()).single;
+    expect(reloaded.id, created.id);
+    expect(reloaded.name, 'Mon serveur');
+    expect(reloaded.logoId, 'jellyfin-mark');
+  });
+
+  test('shares logos until the last source drops them', () async {
+    const shared = 'dashboard-icons:home-assistant';
+    const replacement = 'dashboard-icons:jellyfin';
+    final sharedBytes = Uint8List.fromList([1, 2, 3]);
+    final replacementBytes = Uint8List.fromList([4, 5, 6]);
+    final first = await store!.createSource(
+      'Serveur',
+      logoId: shared,
+      logoBytes: sharedBytes,
+    );
+    final second = await store!.createSource(
+      'Domotique',
+      logoId: shared,
+      logoBytes: replacementBytes,
+    );
+
+    await store!.close();
+    store = await PaymentStore.open(
+      factory: databaseFactoryFfi,
+      path: databasePath,
+    );
+    expect((await store!.listCustomSources()).map((source) => source.logoId), [
+      shared,
+      shared,
+    ]);
+    expect(await store!.loadSourceLogo(shared), sharedBytes);
+    expect(
+      await store!.updateCustomSourceLogo(first.id, logoId: shared),
+      isTrue,
+    );
+    expect(await store!.loadSourceLogo(shared), sharedBytes);
+
+    expect(
+      await store!.updateCustomSourceLogo(
+        first.id,
+        logoId: replacement,
+        logoBytes: replacementBytes,
+      ),
+      isTrue,
+    );
+    expect(await store!.loadSourceLogo(shared), sharedBytes);
+    expect(await store!.loadSourceLogo(replacement), replacementBytes);
+    expect(await store!.deleteCustomSource(second.id), isTrue);
+    expect(await store!.loadSourceLogo(shared), isNull);
+
+    expect(await store!.updateCustomSourceLogo(first.id, logoId: null), isTrue);
+    expect(await store!.loadSourceLogo(replacement), isNull);
+    expect((await store!.listCustomSources()).single.logoId, isNull);
+  });
+
+  test('rejects invalid logo saves atomically', () async {
+    const logoId = 'dashboard-icons:home-assistant';
+    final bytes = Uint8List.fromList([1, 2, 3]);
+    final source = await store!.createSource('Serveur');
+    final duplicate = isA<SourceNameException>().having(
+      (error) => error.problem,
+      'problem',
+      SourceNameProblem.duplicate,
+    );
+    await expectLater(
+      store!.createSource(' Serveur ', logoId: logoId, logoBytes: bytes),
+      throwsA(duplicate),
+    );
+    for (final id in [BuiltInExpenseSource.values.first.id, source.id + 1]) {
+      expect(
+        await store!.updateCustomSourceLogo(
+          id,
+          logoId: logoId,
+          logoBytes: bytes,
+        ),
+        isFalse,
+      );
+    }
+
+    await expectLater(
+      store!.createSource('Sans fichier', logoId: logoId),
+      throwsArgumentError,
+    );
+    await expectLater(
+      store!.createSource('Sans identifiant', logoBytes: bytes),
+      throwsArgumentError,
+    );
+    await expectLater(
+      store!.updateCustomSourceLogo(
+        source.id,
+        logoId: 'dashboard-icons:../home-assistant',
+        logoBytes: bytes,
+      ),
+      throwsArgumentError,
+    );
+    await expectLater(
+      store!.updateCustomSourceLogo(source.id, logoId: logoId),
+      throwsArgumentError,
+    );
+    expect(await store!.loadSourceLogo(logoId), isNull);
+    final remaining = (await store!.listCustomSources()).single;
+    expect((remaining.id, remaining.logoId), (source.id, null));
+  });
+
+  test('rolls back replacement and cleanup after a failed BLOB save', () async {
+    const original = 'dashboard-icons:home-assistant';
+    const rejected = 'dashboard-icons:jellyfin';
+    final bytes = Uint8List.fromList([1, 2, 3]);
+    final source = await store!.createSource(
+      'Serveur',
+      logoId: original,
+      logoBytes: bytes,
+    );
+    final raw = await databaseFactoryFfi.openDatabase(
+      databasePath,
+      options: OpenDatabaseOptions(singleInstance: false),
+    );
+    try {
+      await raw.execute('''
+CREATE TRIGGER reject_source_logo
+BEFORE INSERT ON selected_source_logos
+WHEN NEW.id = '$rejected'
+BEGIN
+  SELECT RAISE(ABORT, 'logo write failed');
+END
+''');
+    } finally {
+      await raw.close();
+    }
+
+    await expectLater(
+      store!.updateCustomSourceLogo(
+        source.id,
+        logoId: rejected,
+        logoBytes: bytes,
+      ),
+      throwsA(isA<DatabaseException>()),
+    );
+    expect((await store!.listCustomSources()).single.logoId, original);
+    expect(await store!.loadSourceLogo(original), bytes);
+    expect(await store!.loadSourceLogo(rejected), isNull);
+  });
+
+  test('upgrades a populated v5 ledger and manages source logos', () async {
+    final legacyPath = '${tempDirectory.path}/legacy_v5.db';
+    await _createLegacyDatabase(
+      path: legacyPath,
+      schemaVersion: 5,
+      payments: <Map<String, Object?>>[
+        <String, Object?>{
+          'id': 1,
+          'name': 'Hébergement décembre',
+          'amount_cents': 1200,
+          'paid_on': '2026-12-03',
+          'source_id': 4,
+          'source_name': 'Hébergement',
+        },
+        <String, Object?>{
+          'id': 2,
+          'name': 'Précommande janvier',
+          'amount_cents': 800,
+          'paid_on': '2027-01-10',
+          'is_preorder': 1,
+          'source_id': 4,
+          'source_name': 'Hébergement',
+        },
+      ],
+      recurring: <Map<String, Object?>>[
+        <String, Object?>{
+          'id': 1,
+          'kind': 'subscription',
+          'name': 'Hébergement',
+          'amount_cents': 300,
+          'cadence': 'monthly',
+          'first_charge_on': '2026-11-03',
+          'source_id': 4,
+          'source_name': 'Hébergement',
+        },
+      ],
+      sources: <Map<String, Object?>>[
+        <String, Object?>{
+          'id': 4,
+          'name': 'Hébergement',
+          'name_key': 'hébergement',
+          'is_builtin': 0,
+        },
+      ],
+    );
+
+    await store!.close();
+    store = null;
+    Future<PaymentStore> openLegacy() =>
+        PaymentStore.open(factory: databaseFactoryFfi, path: legacyPath);
+    store = await openLegacy();
+
+    final upgraded = (await store!.listCustomSources()).single;
+    expect(upgraded.id, 4);
+    expect(upgraded.name, 'Hébergement');
+    expect(upgraded.logoId, isNull);
+
+    Future<void> expectLedger() async {
+      final december = await store!.readMonth(DateTime.utc(2026, 12));
+      expect(december.expenses, hasLength(2));
+      expect(december.expenses.map((expense) => expense.name), <String>[
+        'Hébergement décembre',
+        'Hébergement',
+      ]);
+      expect(december.totalCents(includePreorders: false), BigInt.from(1500));
+      for (final expense in december.expenses) {
+        if (expense is Payment) {
+          expect(expense.sourceId, 4);
+          expect(expense.sourceName, 'Hébergement');
+        } else if (expense is RecurringOccurrence) {
+          expect(expense.charge.sourceId, 4);
+          expect(expense.charge.sourceName, 'Hébergement');
+        }
+      }
+      final january = await store!.readMonth(DateTime.utc(2027, 1));
+      expect(january.preorders.single.name, 'Précommande janvier');
+      expect(january.preorders.single.sourceId, 4);
+      expect(january.preorders.single.sourceName, 'Hébergement');
+      expect(january.totalCents(includePreorders: true), BigInt.from(1100));
+    }
+
+    Future<void> expectStoredLogo(String? logoId) async {
+      final source = (await store!.listCustomSources()).single;
+      expect(
+        (source.id, source.name, source.logoId),
+        (4, 'Hébergement', logoId),
+      );
+    }
+
+    await expectLedger();
+
+    const downloaded = 'dashboard-icons:jellyfin';
+    final bytes = Uint8List.fromList([1, 2, 3]);
+
+    expect(
+      await store!.updateCustomSourceLogo(
+        4,
+        logoId: downloaded,
+        logoBytes: bytes,
+      ),
+      isTrue,
+    );
+    await expectStoredLogo(downloaded);
+
+    await store!.close();
+    store = null;
+    store = await openLegacy();
+    await expectStoredLogo(downloaded);
+    expect(await store!.loadSourceLogo(downloaded), bytes);
+    await expectLedger();
+
+    expect(
+      await store!.updateCustomSourceLogo(4, logoId: 'debian-open-logo'),
+      isTrue,
+    );
+    await expectStoredLogo('debian-open-logo');
+    expect(await store!.loadSourceLogo(downloaded), isNull);
+
+    await store!.close();
+    store = null;
+    store = await openLegacy();
+    await expectStoredLogo('debian-open-logo');
+
+    expect(await store!.updateCustomSourceLogo(4, logoId: null), isTrue);
+    await expectStoredLogo(null);
+
+    await store!.close();
+    store = null;
+    store = await openLegacy();
+    await expectStoredLogo(null);
+    await expectLedger();
+
+    expect(
+      await store!.updateCustomSourceLogo(1, logoId: 'jellyfin-mark'),
+      isFalse,
+    );
+    expect(
+      await store!.updateCustomSourceLogo(99, logoId: 'jellyfin-mark'),
+      isFalse,
+    );
+    await expectStoredLogo(null);
+    await expectLedger();
+  });
+
+  test('retains the bundled logo ID of a populated v6 source', () async {
+    final legacyPath = '${tempDirectory.path}/legacy_v6.db';
+    await _createLegacyDatabase(
+      path: legacyPath,
+      schemaVersion: 6,
+      payments: [],
+      sources: [
+        {
+          'id': 4,
+          'name': 'Serveur',
+          'name_key': 'serveur',
+          'is_builtin': 0,
+          'logo_id': 'jellyfin-mark',
+        },
+      ],
+    );
+    await store!.close();
+    store = null;
+    store = await PaymentStore.open(
+      factory: databaseFactoryFfi,
+      path: legacyPath,
+    );
+
+    final source = (await store!.listCustomSources()).single;
+    expect((source.id, source.logoId), (4, 'jellyfin-mark'));
+    expect(await store!.loadSourceLogo('jellyfin-mark'), isNull);
+    expect(
+      await store!.updateCustomSourceLogo(
+        source.id,
+        logoId: 'debian-open-logo',
+      ),
+      isTrue,
+    );
+    expect(
+      (await store!.listCustomSources()).single.logoId,
+      'debian-open-logo',
+    );
+  });
 }
 
 Future<void> _createLegacyDatabase({
@@ -1078,6 +1428,7 @@ Future<void> _createLegacyDatabase({
   required int schemaVersion,
   required List<Map<String, Object?>> payments,
   List<Map<String, Object?>> recurring = const <Map<String, Object?>>[],
+  List<Map<String, Object?>> sources = const <Map<String, Object?>>[],
   bool? includePreorders,
   ThemeMode? themeMode,
 }) async {
@@ -1130,10 +1481,47 @@ CREATE TABLE appearance_preferences(
   theme_mode TEXT NOT NULL CHECK(theme_mode IN ('system', 'light', 'dark'))
 )
 ''');
+        if (schemaVersion < 5) return;
+        await database.execute('''
+CREATE TABLE expense_sources(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  name_key TEXT NOT NULL UNIQUE,
+  is_builtin INTEGER NOT NULL CHECK(is_builtin IN (0, 1))
+)
+''');
+        for (final builtIn in BuiltInExpenseSource.values) {
+          await database.insert('expense_sources', <String, Object?>{
+            'id': builtIn.id,
+            'name': builtIn.label,
+            'name_key': builtIn.label.toLowerCase(),
+            'is_builtin': 1,
+          });
+        }
+        for (final table in const <String>['payments', 'recurring_charges']) {
+          await database.execute(
+            'ALTER TABLE $table ADD COLUMN source_id INTEGER '
+            'REFERENCES expense_sources(id) ON DELETE SET NULL',
+          );
+          await database.execute(
+            'ALTER TABLE $table ADD COLUMN source_name TEXT',
+          );
+          await database.execute(
+            'CREATE INDEX ${table}_source_id ON $table(source_id)',
+          );
+        }
+        if (schemaVersion >= 6) {
+          await database.execute(
+            'ALTER TABLE expense_sources ADD COLUMN logo_id TEXT',
+          );
+        }
       },
     ),
   );
   try {
+    for (final source in sources) {
+      await database.insert('expense_sources', source);
+    }
     for (final payment in payments) {
       await database.insert('payments', payment);
     }

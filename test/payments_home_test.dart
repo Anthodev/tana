@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' show CheckedState, SemanticsAction, SemanticsRole, Tristate;
 
 import 'package:flutter/rendering.dart' show RenderParagraph;
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/services.dart'
+    show AssetBundle, LogicalKeyboardKey, rootBundle;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -15,7 +17,9 @@ import 'package:tana/payments/payment_format.dart';
 import 'package:tana/payments/payment_store.dart';
 import 'package:tana/payments/payments_home.dart';
 import 'package:tana/payments/recurrence.dart';
+import 'package:tana/payments/source_logo_catalog.dart';
 import 'package:tana/settings/settings_page.dart';
+import 'package:tana/settings/source_logo_picker_page.dart';
 import 'package:tana/settings/sources_page.dart';
 
 void main() {
@@ -1055,6 +1059,140 @@ void main() {
     await disposeApp(tester);
   });
 
+  testWidgets('logo updates guard the edit route before the next frame', (
+    tester,
+  ) async {
+    setSurface(tester, const Size(390, 844));
+    final writes = _SourceWriteGate();
+    await tester.runAsync(() async {
+      tempDirectory = await Directory.systemTemp.createTemp('tana_logo_gate_');
+      store = await PaymentStore.open(
+        factory: _GatedDatabaseFactory(
+          databaseFactoryFfiNoIsolate,
+          _ReadGate(),
+          sourceWrites: writes,
+        ),
+        path: '${tempDirectory!.path}/tana.db',
+      );
+      writes.insert.complete();
+    });
+    registerStoreCleanup();
+    addTearDown(() {
+      for (final gate in [writes.insert, writes.delete, writes.update]) {
+        if (!gate.isCompleted) gate.complete();
+      }
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: HaloTheme.light,
+        home: SourcesPage(store: store!),
+        builder: (context, child) => _withLogoAssets(child!),
+      ),
+    );
+    await pumpUntilIdle(tester);
+    await tester.tap(find.text('Créer une source'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Mon serveur');
+    await tester.tap(find.widgetWithText(TextButton, 'Créer'));
+    await pumpUntilIdle(tester);
+    expect(find.text('Mon serveur'), findsOneWidget);
+    await tester.tap(find.text('Modifier le logo'));
+    await tester.pumpAndSettle();
+
+    final dialog = find.byType(AlertDialog);
+    expect(
+      find.descendant(of: dialog, matching: find.text('Modifier le logo')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: dialog, matching: find.text('Mon serveur')),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Choisir un logo'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SourceLogoPickerPage), findsOneWidget);
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'source-logo-query');
+    final query = find.descendant(
+      of: find.byType(SourceLogoPickerPage),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(query, 'jellyfin');
+    await tester.pumpAndSettle();
+    expect(find.text('Jellyfin'), findsOneWidget);
+    await tester.tap(find.text('Jellyfin'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SourceLogoPickerPage), findsNothing);
+    expect(dialog, findsOneWidget);
+    expect(writes.updates, 0);
+    expect(find.byType(SourceLogoImage), findsOneWidget);
+    expect(find.text('Changer le logo'), findsOneWidget);
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'sources-logo');
+
+    final submit = _buttonAction(tester, 'Enregistrer');
+    final cancel = _buttonAction(tester, 'Annuler');
+    final launcherButton = _buttonAction(tester, 'Changer le logo');
+    final removeLogo = _buttonAction(tester, 'Retirer le logo');
+    expect(submit, isNotNull);
+    expect(cancel, isNotNull);
+    expect(launcherButton, isNotNull);
+    expect(removeLogo, isNotNull);
+    await tester.tap(find.text('Changer le logo'));
+    await tester.pumpAndSettle();
+    await tester.enterText(query, 'debian');
+    await tester.pumpAndSettle();
+    expect(find.text('Debian'), findsOneWidget);
+    await tester.ensureVisible(find.text('Debian'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Debian'));
+    submit!();
+    cancel!();
+    launcherButton!();
+    removeLogo!();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(SourceLogoPickerPage), findsNothing);
+    expect(dialog, findsOneWidget);
+    expect(writes.updates, 0);
+    expect(find.byType(SourceLogoImage), findsOneWidget);
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'sources-logo');
+
+    final firstUpdate = writes.update;
+    await tester.tap(find.text('Enregistrer'));
+    _buttonAction(tester, 'Enregistrer')!();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(writes.updates, 1);
+    expect(dialog, findsOneWidget);
+    expect(find.text('Impossible de modifier le logo.'), findsNothing);
+
+    firstUpdate.completeError(StateError('update interrupted'));
+    await tester.pumpAndSettle();
+    expect(find.text('Impossible de modifier le logo.'), findsOneWidget);
+    expect(
+      find.descendant(of: dialog, matching: find.text('Mon serveur')),
+      findsOneWidget,
+    );
+    expect(find.text('Changer le logo'), findsOneWidget);
+    expect(
+      tester.widget<SourceLogoImage>(find.byType(SourceLogoImage)).logo,
+      SourceLogo.debian,
+    );
+
+    writes.update = Completer<void>();
+    await tester.tap(find.text('Enregistrer'));
+    expect(writes.updates, 2);
+    writes.update.complete();
+    await pumpUntilIdle(tester);
+    expect(dialog, findsNothing);
+    expect(find.text('Logo mis à jour.'), findsOneWidget);
+    expect(find.text('Impossible de modifier le logo.'), findsNothing);
+    expect(
+      tester.widget<SourceLogoImage>(find.byType(SourceLogoImage)).logo,
+      SourceLogo.debian,
+    );
+    await disposeApp(tester);
+  });
+
   testWidgets('source name validation stays visible above a compact IME', (
     tester,
   ) async {
@@ -1063,7 +1201,11 @@ void main() {
     tester.view.padding = const FakeViewPadding(top: 96);
     await openTestStore(tester);
     await tester.pumpWidget(
-      MaterialApp(theme: HaloTheme.dark, home: SourcesPage(store: store!)),
+      MaterialApp(
+        theme: HaloTheme.dark,
+        home: SourcesPage(store: store!),
+        builder: (context, child) => _withLogoAssets(child!),
+      ),
     );
     await pumpUntilIdle(tester);
     await tester.tap(find.text('Créer une source'));
@@ -1091,6 +1233,10 @@ void main() {
     }
     expect(tester.getRect(submit).bottom, lessThanOrEqualTo(346));
     expect(tester.getSize(submit).height, greaterThanOrEqualTo(44));
+
+    await tester.tap(find.text('Retour'));
+    await tester.pumpAndSettle();
+    expect(find.text('Créer une source'), findsWidgets);
     await disposeApp(tester);
   });
 
@@ -1779,6 +1925,44 @@ void main() {
   }
 }
 
+/// Returns the activation callback of the Halo button hosting [label].
+VoidCallback? _buttonAction(WidgetTester tester, String label) {
+  final finder = find.ancestor(
+    of: find.text(label),
+    matching: find.byWidgetPredicate(
+      (widget) => widget is TextButton || widget is HaloTextButton,
+    ),
+  );
+  return switch (tester.widget(finder.first)) {
+    final TextButton button => button.onPressed,
+    final HaloTextButton button => button.onPressed,
+    _ => null,
+  };
+}
+
+/// Serves the real logo files with immediate futures under fake async.
+class _LogoAssets extends AssetBundle {
+  static const String _root = 'assets/source_logos/';
+
+  @override
+  Future<ByteData> load(String key) async {
+    if (!key.startsWith(_root)) return rootBundle.load(key);
+    return ByteData.sublistView(_read(key));
+  }
+
+  @override
+  Future<String> loadString(String key, {bool cache = true}) async {
+    if (!key.startsWith(_root)) return rootBundle.loadString(key, cache: cache);
+    return utf8.decode(_read(key));
+  }
+
+  Uint8List _read(String key) =>
+      File('${Directory.current.path}/$key').readAsBytesSync();
+}
+
+Widget _withLogoAssets(Widget child) =>
+    DefaultAssetBundle(bundle: _LogoAssets(), child: child);
+
 /// Holds completed reads so a test can order their completions deterministically.
 class _ReadGate {
   bool hold = false;
@@ -1826,8 +2010,10 @@ class _PreferenceGate {
 class _SourceWriteGate {
   var insert = Completer<void>();
   var delete = Completer<void>();
+  var update = Completer<void>();
   int inserts = 0;
   int deletes = 0;
+  int updates = 0;
 }
 
 class _GatedDatabaseFactory implements DatabaseFactory {
@@ -1949,13 +2135,20 @@ class _GatedDatabase implements Database {
     String? where,
     List<Object?>? whereArgs,
     ConflictAlgorithm? conflictAlgorithm,
-  }) => _inner.update(
-    table,
-    values,
-    where: where,
-    whereArgs: whereArgs,
-    conflictAlgorithm: conflictAlgorithm,
-  );
+  }) async {
+    final gate = _sourceWrites;
+    if (table == 'expense_sources' && gate != null) {
+      gate.updates++;
+      await gate.update.future;
+    }
+    return _inner.update(
+      table,
+      values,
+      where: where,
+      whereArgs: whereArgs,
+      conflictAlgorithm: conflictAlgorithm,
+    );
+  }
 
   @override
   Future<List<Map<String, Object?>>> query(

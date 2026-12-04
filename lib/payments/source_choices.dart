@@ -4,6 +4,7 @@ import '../halo/halo.dart';
 import 'expense_source.dart';
 import 'payment_page_parts.dart';
 import 'payment_store.dart';
+import 'source_logo_catalog.dart';
 
 class SourceChoices extends StatefulWidget {
   const SourceChoices({
@@ -32,14 +33,8 @@ class _SourceChoicesState extends State<SourceChoices> {
 
   @override
   Widget build(BuildContext context) {
-    final choices = [
-      if (widget.onManual case final onManual?)
-        PaymentChoice(
-          label: 'Autre',
-          semanticsLabel: 'Autre : saisir un nom manuellement',
-          icon: Icons.add,
-          onPressed: onManual,
-        ),
+    final cardHeight = _cardHeight(context);
+    final builtIns = [
       for (final source in BuiltInExpenseSource.values)
         PaymentChoice(
           label: source.label,
@@ -48,25 +43,67 @@ class _SourceChoicesState extends State<SourceChoices> {
             BuiltInExpenseSource.spotify => Icons.graphic_eq,
             BuiltInExpenseSource.youtubePremium => Icons.smart_display_outlined,
           },
+          labelMaxLines: 2,
           onPressed: () => widget.onSelected(source.source),
         ),
     ];
-    return Column(
-      children: [
-        _choiceRow(choices[0], choices[1]),
-        const SizedBox(height: 10),
-        _choiceRow(choices[2], choices.length == 4 ? choices[3] : null),
-        FutureBuilder<List<ExpenseSource>>(
-          future: _customSources,
-          builder: (context, snapshot) {
-            if (snapshot.connectionState != ConnectionState.done) {
-              return const Padding(
+    return FutureBuilder<List<ExpenseSource>>(
+      future: _customSources,
+      builder: (context, snapshot) {
+        final loading = snapshot.connectionState != ConnectionState.done;
+        final sources = loading || snapshot.hasError
+            ? const <ExpenseSource>[]
+            : snapshot.requireData;
+        final choices = [
+          if (widget.onManual case final onManual?)
+            PaymentChoice(
+              label: 'Autre',
+              semanticsLabel: 'Autre : saisir un nom manuellement',
+              icon: Icons.add,
+              labelMaxLines: 2,
+              onPressed: onManual,
+            ),
+          for (final source in sources)
+            PaymentChoice(
+              label: source.name,
+              image: SourceLogoImage.resolve(
+                store: widget.store,
+                id: source.logoId,
+              ),
+              labelMaxLines: 2,
+              onPressed: () => widget.onSelected(source),
+            ),
+          ...builtIns,
+        ];
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var index = 0; index < choices.length; index += 2) ...[
+              if (index > 0) const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: SizedBox(height: cardHeight, child: choices[index]),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: index + 1 < choices.length
+                        ? SizedBox(
+                            height: cardHeight,
+                            child: choices[index + 1],
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                ],
+              ),
+            ],
+            if (loading)
+              const Padding(
                 padding: EdgeInsets.only(top: 10),
                 child: Text('Chargement des sources…'),
-              );
-            }
-            if (snapshot.hasError) {
-              return Padding(
+              ),
+            if (snapshot.hasError)
+              Padding(
                 padding: const EdgeInsets.only(top: 10),
                 child: Column(
                   children: [
@@ -85,32 +122,24 @@ class _SourceChoicesState extends State<SourceChoices> {
                     ),
                   ],
                 ),
-              );
-            }
-            final sources = snapshot.requireData;
-            if (sources.isEmpty) return const SizedBox.shrink();
-            return Column(
-              children: [
-                for (final source in sources) ...[
-                  const SizedBox(height: 10),
-                  PaymentChoice(
-                    label: source.name,
-                    onPressed: () => widget.onSelected(source),
-                  ),
-                ],
-              ],
-            );
-          },
-        ),
-      ],
+              ),
+          ],
+        );
+      },
     );
   }
 
-  Widget _choiceRow(Widget first, Widget? second) => Row(
-    children: [
-      Expanded(child: first),
-      const SizedBox(width: 10),
-      Expanded(child: second ?? const SizedBox.shrink()),
-    ],
-  );
+  double _cardHeight(BuildContext context) {
+    final style =
+        Theme.of(context).textTheme.labelLarge ??
+        const TextStyle(fontSize: 14, height: 1.43);
+    final painter = TextPainter(
+      text: TextSpan(text: 'A\nA', style: style),
+      textDirection: TextDirection.ltr,
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout();
+    final labelHeight = painter.height;
+    painter.dispose();
+    return 14 * 2 + SourceLogoImage.size + 7 + labelHeight + 4;
+  }
 }
