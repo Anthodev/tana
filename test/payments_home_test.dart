@@ -16,6 +16,7 @@ import 'package:tana/payments/payment_store.dart';
 import 'package:tana/payments/payments_home.dart';
 import 'package:tana/payments/recurrence.dart';
 import 'package:tana/settings/settings_page.dart';
+import 'package:tana/settings/sources_page.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -125,11 +126,16 @@ void main() {
           onOpenSettings: (openedStore, include, commit) =>
               Navigator.of(context).push<void>(
                 MaterialPageRoute<void>(
-                  builder: (_) => SettingsPage(
+                  builder: (context) => SettingsPage(
                     includePreorders: include,
                     themeMode: AlwaysStoppedAnimation<ThemeMode>(themeMode),
                     onCommit: commit,
                     onThemeCommit: openedStore.setThemeMode,
+                    onOpenSources: () => Navigator.of(context).push<void>(
+                      MaterialPageRoute<void>(
+                        builder: (_) => SourcesPage(store: openedStore),
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -854,7 +860,13 @@ void main() {
     await tester.pump();
     final write = Completer<void>();
     preferences.write = write;
+    final openSources = tester
+        .widget<OutlinedButton>(
+          find.widgetWithText(OutlinedButton, 'Sources'),
+        )
+        .onPressed!;
     await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    openSources();
     await tester.binding.handlePopRoute();
     await tester.ensureVisible(find.text('Retour'));
     await tester.pumpAndSettle();
@@ -865,6 +877,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(preferences.writes, 1);
     expect(find.byType(SettingsPage), findsOneWidget);
+    expect(find.byType(SourcesPage), findsNothing);
     expectPreference(tester, included: true);
     expect(switchFocus.hasPrimaryFocus, isTrue);
     expect(
@@ -922,6 +935,163 @@ void main() {
     expect(find.text('Carnet'), findsOneWidget);
     await disposeApp(tester);
     semantics.dispose();
+  });
+
+  testWidgets('source writes guard both routes before the next frame', (
+    tester,
+  ) async {
+    setSurface(tester, const Size(390, 844));
+    final writes = _SourceWriteGate();
+    await tester.runAsync(() async {
+      tempDirectory = await Directory.systemTemp.createTemp('tana_sources_');
+      store = await PaymentStore.open(
+        factory: _GatedDatabaseFactory(
+          databaseFactoryFfiNoIsolate,
+          _ReadGate(),
+          sourceWrites: writes,
+        ),
+        path: '${tempDirectory!.path}/tana.db',
+      );
+    });
+    registerStoreCleanup();
+    addTearDown(() {
+      for (final gate in [writes.insert, writes.delete]) {
+        if (!gate.isCompleted) gate.complete();
+      }
+    });
+    await tester.pumpWidget(
+      buildApp(openStore: () async => store!, now: () => DateTime(2026, 12, 12)),
+    );
+    await pumpUntilIdle(tester);
+    await tester.tap(settings);
+    await tester.pumpAndSettle();
+    final sources = find.text('Sources');
+    await tester.ensureVisible(sources);
+    await tester.pumpAndSettle();
+    await tester.tap(sources);
+    await tester.pumpAndSettle();
+
+    final create = find.text('Créer une source');
+    await tester.tap(create);
+    await tester.pumpAndSettle();
+    final dialog = find.byType(AlertDialog);
+    final submit = find.widgetWithText(TextButton, 'Créer');
+    final cancel = find.widgetWithText(TextButton, 'Annuler');
+    final name = find.byType(TextField);
+    await tester.enterText(name, 'Atelier Tana');
+    await tester.tap(submit);
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(text: 'Un autre nom'),
+    );
+    await tester.tap(submit);
+    await tester.tap(cancel);
+    await tester.tapAt(const Offset(12, 12));
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(dialog, findsOneWidget);
+    expect(tester.widget<TextField>(name).readOnly, isTrue);
+    expect(find.text('Atelier Tana'), findsOneWidget);
+    expect(writes.inserts, 1);
+    expect(find.text('Source créée.'), findsNothing);
+
+    final firstInsert = writes.insert;
+    writes.insert = Completer<void>();
+    firstInsert.completeError(StateError('insert interrupted'));
+    await tester.pumpAndSettle();
+    expect(find.text('Impossible de créer la source.'), findsOneWidget);
+    expect(find.text('Atelier Tana'), findsOneWidget);
+    expect(tester.widget<TextField>(name).readOnly, isFalse);
+    expect(tester.widget<TextField>(name).focusNode!.hasPrimaryFocus, isTrue);
+    await tester.tap(submit);
+    expect(writes.inserts, 2);
+
+    writes.insert.complete();
+    await pumpUntilIdle(tester);
+    expect(dialog, findsNothing);
+    expect(find.text('Source créée.'), findsOneWidget);
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'sources-create');
+    final remove = find.widgetWithText(TextButton, 'Supprimer');
+    await tester.tap(remove);
+    await tester.pumpAndSettle();
+    final confirm = find.descendant(
+      of: dialog,
+      matching: find.widgetWithText(TextButton, 'Supprimer'),
+    );
+    await tester.tap(confirm);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(writes.deletes, 1);
+    expect(find.byType(SourcesPage), findsOneWidget);
+    expect(dialog, findsNothing);
+    expect(find.text('Atelier Tana'), findsOneWidget);
+    await tester.tap(find.text('Retour'));
+    await tester.tap(create);
+    await tester.tap(remove);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(SourcesPage), findsOneWidget);
+    expect(dialog, findsNothing);
+    expect(writes.inserts, 2);
+    expect(writes.deletes, 1);
+    expect(find.text('Source supprimée.'), findsNothing);
+
+    final firstDelete = writes.delete;
+    writes.delete = Completer<void>();
+    firstDelete.completeError(StateError('delete interrupted'));
+    await tester.pumpAndSettle();
+    expect(find.text('Impossible de supprimer la source.'), findsOneWidget);
+    expect(tester.widget<TextButton>(remove).focusNode!.hasPrimaryFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(writes.deletes, 2);
+
+    writes.delete.complete();
+    await pumpUntilIdle(tester);
+    expect(find.text('Source supprimée.'), findsOneWidget);
+    expect(find.text('Atelier Tana'), findsNothing);
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'sources-create');
+    await disposeApp(tester);
+  });
+
+  testWidgets('source name validation stays visible above a compact IME', (
+    tester,
+  ) async {
+    setSurface(tester, const Size(320, 640));
+    tester.view.viewPadding = const FakeViewPadding(top: 96, bottom: 24);
+    tester.view.padding = const FakeViewPadding(top: 96);
+    await openTestStore(tester);
+    await tester.pumpWidget(
+      MaterialApp(theme: HaloTheme.dark, home: SourcesPage(store: store!)),
+    );
+    await pumpUntilIdle(tester);
+    await tester.tap(find.text('Créer une source'));
+    await tester.pumpAndSettle();
+    tester.view.viewInsets = const FakeViewPadding(bottom: 294);
+    await tester.pumpAndSettle();
+
+    final dialog = find.byType(AlertDialog);
+    final submit = find.widgetWithText(TextButton, 'Créer');
+    await tester.tap(submit);
+    await tester.pumpAndSettle();
+    final error = find.text('Indiquez un nom.');
+    final scroll = find.ancestor(
+      of: error,
+      matching: find.byType(SingleChildScrollView),
+    );
+    final viewport = tester.getRect(scroll);
+    final title = find.descendant(
+      of: dialog,
+      matching: find.text('Créer une source'),
+    );
+    for (final finder in [title, find.byType(TextField), error]) {
+      final rect = tester.getRect(finder);
+      expect(viewport.intersect(rect), rect);
+    }
+    expect(tester.getRect(submit).bottom, lessThanOrEqualTo(346));
+    expect(tester.getSize(submit).height, greaterThanOrEqualTo(44));
+    await disposeApp(tester);
   });
 
   for (final size in const <Size>[Size(390, 844), Size(320, 640)]) {
@@ -1653,12 +1823,25 @@ class _PreferenceGate {
   }
 }
 
+class _SourceWriteGate {
+  var insert = Completer<void>();
+  var delete = Completer<void>();
+  int inserts = 0;
+  int deletes = 0;
+}
+
 class _GatedDatabaseFactory implements DatabaseFactory {
-  _GatedDatabaseFactory(this._inner, this._gate, {this.preferences});
+  _GatedDatabaseFactory(
+    this._inner,
+    this._gate, {
+    this.preferences,
+    this.sourceWrites,
+  });
 
   final DatabaseFactory _inner;
   final _ReadGate _gate;
   final _PreferenceGate? preferences;
+  final _SourceWriteGate? sourceWrites;
   late Database lastOpened;
 
   @override
@@ -1670,6 +1853,7 @@ class _GatedDatabaseFactory implements DatabaseFactory {
       await _inner.openDatabase(path, options: options),
       _gate,
       preferences,
+      sourceWrites,
     );
   }
 
@@ -1695,11 +1879,12 @@ class _GatedDatabaseFactory implements DatabaseFactory {
 }
 
 class _GatedDatabase implements Database {
-  _GatedDatabase(this._inner, this._gate, this._preferences);
+  _GatedDatabase(this._inner, this._gate, this._preferences, this._sourceWrites);
 
   final Database _inner;
   final _ReadGate _gate;
   final _PreferenceGate? _preferences;
+  final _SourceWriteGate? _sourceWrites;
 
   @override
   String get path => _inner.path;
@@ -1709,6 +1894,12 @@ class _GatedDatabase implements Database {
 
   @override
   Future<void> close() => _inner.close();
+
+  @override
+  Future<T> transaction<T>(
+    Future<T> Function(Transaction txn) action, {
+    bool? exclusive,
+  }) => _inner.transaction(action, exclusive: exclusive);
 
   @override
   Future<void> execute(String sql, [List<Object?>? arguments]) =>
@@ -1724,12 +1915,31 @@ class _GatedDatabase implements Database {
     if (table == 'ledger_preferences') {
       await _preferences?.beforeWrite();
     }
+    final gate = _sourceWrites;
+    if (table == 'expense_sources' && gate != null) {
+      gate.inserts++;
+      await gate.insert.future;
+    }
     return _inner.insert(
       table,
       values,
       nullColumnHack: nullColumnHack,
       conflictAlgorithm: conflictAlgorithm,
     );
+  }
+
+  @override
+  Future<int> delete(
+    String table, {
+    String? where,
+    List<Object?>? whereArgs,
+  }) async {
+    final gate = _sourceWrites;
+    if (table == 'expense_sources' && gate != null) {
+      gate.deletes++;
+      await gate.delete.future;
+    }
+    return _inner.delete(table, where: where, whereArgs: whereArgs);
   }
 
   @override

@@ -838,6 +838,7 @@ class HaloTextField extends StatelessWidget {
     this.keyboardType,
     this.textInputAction,
     this.autofocus = false,
+    this.readOnly = false,
     this.onEditingComplete,
     this.onSubmitted,
     this.inputFormatters,
@@ -853,6 +854,7 @@ class HaloTextField extends StatelessWidget {
   final TextInputType? keyboardType;
   final TextInputAction? textInputAction;
   final bool autofocus;
+  final bool readOnly;
   final VoidCallback? onEditingComplete;
   final ValueChanged<String>? onSubmitted;
   final List<TextInputFormatter>? inputFormatters;
@@ -882,6 +884,7 @@ class HaloTextField extends StatelessWidget {
             controller: controller,
             focusNode: focusNode,
             autofocus: autofocus,
+            readOnly: readOnly,
             keyboardType: keyboardType,
             textInputAction: textInputAction,
             onEditingComplete: onEditingComplete,

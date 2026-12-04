@@ -214,3 +214,93 @@ ButtonStyle paymentControlStyle(
         : const Duration(milliseconds: 100),
   );
 }
+
+class PaymentChoice extends StatelessWidget {
+  const PaymentChoice({
+    super.key,
+    required this.label,
+    this.semanticsLabel,
+    this.icon,
+    this.checked,
+    this.focusNode,
+    required this.onPressed,
+  });
+
+  final String label;
+  final String? semanticsLabel;
+  final IconData? icon;
+  final bool? checked;
+  final FocusNode? focusNode;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = HaloColors.of(context);
+    final icon = this.icon;
+    final checked = this.checked;
+    final key = SizedBox(
+      width: double.infinity,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: checked == true ? colors.wash : null,
+          gradient: checked == true
+              ? null
+              : LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: colors.keyFace,
+                ),
+          borderRadius: BorderRadius.circular(13),
+          boxShadow: [colors.panelShadow],
+        ),
+        child: OutlinedButton(
+          focusNode: focusNode,
+          onPressed: onPressed,
+          style: paymentControlStyle(
+            context,
+            padding: const EdgeInsets.all(14),
+            minHeight: icon == null ? 52 : 92,
+            restingSide: BorderSide(
+              color: checked == true ? colors.accent : colors.inputRim,
+            ),
+          ),
+          child: checked == null
+              ? Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (icon != null) ...[
+                      ExcludeSemantics(
+                        child: Icon(icon, size: 26, color: colors.dateInk),
+                      ),
+                      const SizedBox(height: 7),
+                    ],
+                    Text(
+                      label,
+                      semanticsLabel: semanticsLabel,
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                )
+              : Row(
+                  children: [
+                    Expanded(child: Text(label, semanticsLabel: semanticsLabel)),
+                    const SizedBox(width: 8),
+                    ExcludeSemantics(
+                      child: Icon(
+                        checked
+                            ? Icons.check_box_outlined
+                            : Icons.check_box_outline_blank,
+                        color: checked ? colors.accent : colors.dateInk,
+                      ),
+                    ),
+                  ],
+                ),
+        ),
+      ),
+    );
+    if (checked == null) return key;
+    return MergeSemantics(
+      child: Semantics(checked: checked, child: key),
+    );
+  }
+}

@@ -12,6 +12,8 @@ class RecurringCharge {
     required this.amountCents,
     required this.cadence,
     required this.firstChargeOn,
+    this.sourceId,
+    this.sourceName,
   });
 
   final int id;
@@ -20,6 +22,8 @@ class RecurringCharge {
   final int amountCents;
   final RecurrenceCadence cadence;
   final DateTime firstChargeOn;
+  final int? sourceId;
+  final String? sourceName;
 
   DateTime? dueOnIn(DateTime month) {
     final year = month.year;

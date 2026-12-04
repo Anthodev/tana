@@ -173,6 +173,7 @@ class _PaymentDetailPageState extends State<PaymentDetailPage> {
 
   Widget _buildDetail(BuildContext context) {
     final payment = _payment;
+    final sourceName = payment.sourceName;
     final colors = HaloColors.of(context);
     return PaymentPageLayout(
       onBack: _deleting ? null : _back,
@@ -196,6 +197,8 @@ class _PaymentDetailPageState extends State<PaymentDetailPage> {
               )
             : null,
         rows: [
+          if (sourceName != null && sourceName != payment.name)
+            PaymentProperty(label: 'Source', value: sourceName),
           const PaymentProperty(
             label: paymentRecurrenceLabel,
             value: kOneOffRecurrenceSummaryLabel,
@@ -249,6 +252,7 @@ class RecurringChargeDetailPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final charge = occurrence.charge;
+    final sourceName = charge.sourceName;
     final isSubscription = charge.kind == RecurringKind.subscription;
     return PaymentPageLayout(
       onBack: () {
@@ -261,6 +265,8 @@ class RecurringChargeDetailPage extends StatelessWidget {
         title: charge.name,
         amountCents: charge.amountCents,
         rows: [
+          if (sourceName != null && sourceName != charge.name)
+            PaymentProperty(label: 'Source', value: sourceName),
           PaymentProperty(
             label: paymentRecurrenceLabel,
             value: formatRecurringCadence(charge.cadence),

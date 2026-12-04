@@ -10,6 +10,7 @@ import 'payments/payment_format.dart';
 import 'payments/payment_store.dart';
 import 'payments/payments_home.dart';
 import 'settings/settings_page.dart';
+import 'settings/sources_page.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -93,11 +94,16 @@ class _MainAppState extends State<MainApp> {
           onOpenSettings: (store, includePreorders, onCommit) =>
               Navigator.of(context).push<void>(
                 MaterialPageRoute<void>(
-                  builder: (_) => SettingsPage(
+                  builder: (context) => SettingsPage(
                     includePreorders: includePreorders,
                     themeMode: _themeMode,
                     onCommit: onCommit,
                     onThemeCommit: (mode) => _commitTheme(store, mode),
+                    onOpenSources: () => Navigator.of(context).push<void>(
+                      MaterialPageRoute<void>(
+                        builder: (_) => SourcesPage(store: store),
+                      ),
+                    ),
                   ),
                 ),
               ),

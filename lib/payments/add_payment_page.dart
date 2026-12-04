@@ -1,10 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../halo/halo.dart';
+import 'expense_source.dart';
 import 'payment_format.dart';
 import 'payment_page_parts.dart';
 import 'payment_store.dart';
 import 'recurrence.dart';
+import 'source_choices.dart';
 
 enum _Step {
   type('Type'),
@@ -22,18 +24,6 @@ enum _Step {
   bool get isInput => this == _Step.nameEntry || this == _Step.amount;
 }
 
-enum _Service {
-  other('Autre', Icons.add),
-  netflix('Netflix', Icons.movie_outlined),
-  spotify('Spotify', Icons.graphic_eq),
-  youtubePremium('YouTube Premium', Icons.smart_display_outlined);
-
-  const _Service(this.label, this.icon);
-
-  final String label;
-  final IconData icon;
-}
-
 class AddPaymentPage extends StatefulWidget {
   const AddPaymentPage({super.key, required this.store, required this.now});
 
@@ -47,12 +37,13 @@ class AddPaymentPage extends StatefulWidget {
 class _AddPaymentPageState extends State<AddPaymentPage> {
   final _nameInput = TextEditingController();
   final _amountInput = TextEditingController();
+  final _sourceFocus = FocusNode(debugLabel: 'payment-source');
   final _stepFocusNodes = [
     for (final step in _Step.values) FocusNode(debugLabel: step.label),
   ];
   _Step _step = _Step.type;
   RecurringKind? _kind;
-  _Service? _service;
+  ExpenseSource? _source;
   RecurrenceCadence? _cadence;
   bool _isPreorder = false;
   String? _name;
@@ -70,17 +61,15 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
       _isPreorder ? preorderReleaseDateLabel : paymentDateLabel;
   DateTime? get _selectedDate =>
       _cadence == null ? _oneOffDate : _firstChargeOn;
-  String get _resolvedName => switch (_service) {
-    null || _Service.other => _name!,
-    final service => service.label,
-  };
+  String get _resolvedName =>
+      (_isSubscription ? _source?.name : null) ?? _name!;
   bool get _canInteract =>
       !_saving && ModalRoute.of(context)?.isCurrent == true;
 
   List<_Step> get _path => [
     _Step.type,
     if (_isSubscription) _Step.service,
-    if (!_isSubscription || _service == _Service.other) _Step.nameEntry,
+    if (!_isSubscription || _source == null) _Step.nameEntry,
     _Step.amount,
     _Step.recurrence,
     if (_isPreorder || _cadence != null) _Step.date,
@@ -99,6 +88,7 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
   void dispose() {
     _nameInput.dispose();
     _amountInput.dispose();
+    _sourceFocus.dispose();
     for (final node in _stepFocusNodes) {
       node.dispose();
     }
@@ -145,19 +135,70 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
     if (_step != _Step.type || !_canInteract) return;
     if (kind != _kind) {
       _kind = kind;
-      _service = null;
+      _source = null;
       _clearDraft();
     }
     _advance();
   }
 
-  void _selectService(_Service service) {
+  void _selectService(ExpenseSource? source) {
     if (_step != _Step.service || !_canInteract) return;
-    if (service != _service) {
-      _service = service;
+    if (source?.id != _source?.id) {
+      _source = source;
       _clearDraft();
     }
     _advance();
+  }
+
+  bool get _canChangePaymentSource =>
+      _step == _Step.nameEntry && !_isSubscription && _canInteract;
+
+  Future<void> _pickSource() async {
+    if (!_canChangePaymentSource) return;
+    _sourceFocus.requestFocus();
+    final source = await Navigator.of(context).push(
+      MaterialPageRoute<ExpenseSource>(
+        builder: (context) {
+          void close([ExpenseSource? result]) {
+            if (ModalRoute.of(context)?.isCurrent == true) {
+              Navigator.of(context).pop(result);
+            }
+          }
+
+          return PaymentPageLayout(
+            onBack: close,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const PaymentHeading(
+                  eyebrow: kPaymentTypeLabel,
+                  title: 'Choisir une source',
+                ),
+                const SizedBox(height: 17),
+                SourceChoices(store: widget.store, onSelected: close),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+    if (!mounted || !_canChangePaymentSource) return;
+    _sourceFocus.requestFocus();
+    if (source == null) return;
+    final title = _nameInput.text;
+    setState(() {
+      if (title.trim().isEmpty || title == _source?.name) {
+        _nameInput.text = source.name;
+        _fieldError = null;
+      }
+      _source = source;
+    });
+  }
+
+  void _removeSource() {
+    if (!_canChangePaymentSource || _source == null) return;
+    setState(() => _source = null);
+    _sourceFocus.requestFocus();
   }
 
   void _clearFieldError(String _) {
@@ -255,6 +296,7 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
           amountCents: _amountCents!,
           date: _oneOffDate!,
           isPreorder: _isPreorder,
+          source: _source,
         );
       } else {
         await widget.store.addRecurringCharge(
@@ -263,6 +305,7 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
           amountCents: _amountCents!,
           cadence: cadence,
           firstChargeOn: _firstChargeOn!,
+          source: _source,
         );
       }
     } catch (_) {
@@ -325,39 +368,48 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
     final selectedDate = _selectedDate;
     return switch (_step) {
       _Step.type => _choiceRow([
-        _PaymentChoice(
+        PaymentChoice(
           label: kSubscriptionTypeLabel,
           icon: Icons.repeat,
           onPressed: () => _selectKind(RecurringKind.subscription),
         ),
-        _PaymentChoice(
+        PaymentChoice(
           label: kPaymentTypeLabel,
           icon: Icons.shopping_bag_outlined,
           onPressed: () => _selectKind(RecurringKind.payment),
         ),
       ]),
-      _Step.service => Column(
-        children: [
-          _choiceRow([
-            _serviceChoice(_Service.other),
-            _serviceChoice(_Service.netflix),
-          ]),
-          const SizedBox(height: 10),
-          _choiceRow([
-            _serviceChoice(_Service.spotify),
-            _serviceChoice(_Service.youtubePremium),
-          ]),
-        ],
+      _Step.service => SourceChoices(
+        store: widget.store,
+        onSelected: _selectService,
+        onManual: () => _selectService(null),
       ),
       _Step.nameEntry => _inputStep(
         controller: _nameInput,
         label: _Step.nameEntry.label,
         onNext: _submitName,
         extra: _kind == RecurringKind.payment
-            ? _PaymentChoice(
-                label: kPreorderTypeLabel,
-                checked: _isPreorder,
-                onPressed: _togglePreorder,
+            ? Column(
+                children: [
+                  PaymentChoice(
+                    label: _source == null
+                        ? 'Choisir une source'
+                        : 'Source : ${_source!.name}',
+                    focusNode: _sourceFocus,
+                    onPressed: _pickSource,
+                  ),
+                  if (_source != null)
+                    HaloTextButton(
+                      label: 'Retirer la source',
+                      onPressed: _removeSource,
+                    ),
+                  const SizedBox(height: 10),
+                  PaymentChoice(
+                    label: kPreorderTypeLabel,
+                    checked: _isPreorder,
+                    onPressed: _togglePreorder,
+                  ),
+                ],
               )
             : null,
       ),
@@ -371,18 +423,18 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
       _Step.recurrence => Column(
         children: [
           if (!_isSubscription)
-            _PaymentChoice(
+            PaymentChoice(
               label: kOneOffRecurrenceLabel,
               onPressed: () => _selectCadence(null),
             ),
           if (!_isPreorder) ...[
             if (!_isSubscription) const SizedBox(height: 10),
-            _PaymentChoice(
+            PaymentChoice(
               label: 'Tous les mois',
               onPressed: () => _selectCadence(RecurrenceCadence.monthly),
             ),
             const SizedBox(height: 10),
-            _PaymentChoice(
+            PaymentChoice(
               label: 'Tous les ans',
               onPressed: () => _selectCadence(RecurrenceCadence.yearly),
             ),
@@ -410,18 +462,12 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
     };
   }
 
-  Widget _choiceRow(List<_PaymentChoice> choices) => Row(
+  Widget _choiceRow(List<PaymentChoice> choices) => Row(
     children: [
       Expanded(child: choices[0]),
       const SizedBox(width: 10),
       Expanded(child: choices[1]),
     ],
-  );
-
-  _PaymentChoice _serviceChoice(_Service service) => _PaymentChoice(
-    label: service.label,
-    icon: service.icon,
-    onPressed: () => _selectService(service),
   );
 
   Widget _inputStep({
@@ -455,6 +501,8 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
 
   Widget _buildRecap(BuildContext context) {
     final cadence = _cadence;
+    final name = _resolvedName;
+    final sourceName = _source?.name;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -464,7 +512,9 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
               label: 'Type',
               value: _isPreorder ? kPreorderTypeLabel : _typeLabel,
             ),
-            PaymentProperty(label: 'Nom', value: _resolvedName),
+            PaymentProperty(label: 'Nom', value: name),
+            if (sourceName != null && sourceName != name)
+              PaymentProperty(label: 'Source', value: sourceName),
             PaymentProperty(
               label: 'Montant',
               value: formatPaymentAmount(BigInt.from(_amountCents!)),
@@ -502,86 +552,6 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
           expand: true,
         ),
       ],
-    );
-  }
-}
-
-class _PaymentChoice extends StatelessWidget {
-  const _PaymentChoice({
-    required this.label,
-    this.icon,
-    this.checked,
-    required this.onPressed,
-  });
-
-  final String label;
-  final IconData? icon;
-  final bool? checked;
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = HaloColors.of(context);
-    final icon = this.icon;
-    final checked = this.checked;
-    final key = SizedBox(
-      width: double.infinity,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: checked == true ? colors.wash : null,
-          gradient: checked == true
-              ? null
-              : LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: colors.keyFace,
-                ),
-          borderRadius: BorderRadius.circular(13),
-          boxShadow: [colors.panelShadow],
-        ),
-        child: OutlinedButton(
-          onPressed: onPressed,
-          style: paymentControlStyle(
-            context,
-            padding: const EdgeInsets.all(14),
-            minHeight: icon == null ? 52 : 92,
-            restingSide: BorderSide(
-              color: checked == true ? colors.accent : colors.inputRim,
-            ),
-          ),
-          child: checked == null
-              ? Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (icon != null) ...[
-                      ExcludeSemantics(
-                        child: Icon(icon, size: 26, color: colors.dateInk),
-                      ),
-                      const SizedBox(height: 7),
-                    ],
-                    Text(label, textAlign: TextAlign.center),
-                  ],
-                )
-              : Row(
-                  children: [
-                    Expanded(child: Text(label)),
-                    const SizedBox(width: 8),
-                    ExcludeSemantics(
-                      child: Icon(
-                        checked
-                            ? Icons.check_box_outlined
-                            : Icons.check_box_outline_blank,
-                        color: checked ? colors.accent : colors.dateInk,
-                      ),
-                    ),
-                  ],
-                ),
-        ),
-      ),
-    );
-    if (checked == null) return key;
-    return MergeSemantics(
-      child: Semantics(checked: checked, child: key),
     );
   }
 }
