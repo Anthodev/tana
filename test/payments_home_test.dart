@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' show SemanticsAction, Tristate;
 
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -11,6 +13,7 @@ import 'package:tana/payments/payment_format.dart';
 import 'package:tana/payments/payment_store.dart';
 import 'package:tana/payments/payments_home.dart';
 import 'package:tana/payments/recurrence.dart';
+import 'package:tana/settings/settings_page.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -96,6 +99,7 @@ void main() {
     )?
     onOpenExpense,
     ThemeMode themeMode = ThemeMode.light,
+    double textScale = 1,
   }) {
     return MaterialApp(
       locale: const Locale('fr', 'FR'),
@@ -104,11 +108,24 @@ void main() {
       theme: HaloTheme.light,
       darkTheme: HaloTheme.dark,
       themeMode: themeMode,
-      home: PaymentsHomePage(
-        openStore: openStore,
-        now: now,
-        onAddPayment: onAddPayment ?? (_) async => null,
-        onOpenExpense: onOpenExpense ?? (_, _, _) async {},
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context)
+            .copyWith(textScaler: TextScaler.linear(textScale)),
+        child: child!,
+      ),
+      home: Builder(
+        builder: (context) => PaymentsHomePage(
+          openStore: openStore,
+          now: now,
+          onAddPayment: onAddPayment ?? (_) async => null,
+          onOpenExpense: onOpenExpense ?? (_, _, _) async {},
+          onOpenSettings: (include, commit) => Navigator.of(context).push<void>(
+            MaterialPageRoute<void>(
+              builder: (_) =>
+                  SettingsPage(includePreorders: include, onCommit: commit),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -186,22 +203,22 @@ void main() {
       await store!.addPayment(
         name: 'Début décembre',
         amountCents: 120,
-        paidOn: DateTime(2026, 12, 1),
+        date: DateTime(2026, 12, 1),
       );
       await store!.addPayment(
         name: 'Café',
         amountCents: 1250,
-        paidOn: DateTime(2026, 12, 12),
+        date: DateTime(2026, 12, 12),
       );
       await store!.addPayment(
         name: 'Fin décembre',
         amountCents: 800,
-        paidOn: DateTime(2026, 12, 31),
+        date: DateTime(2026, 12, 31),
       );
       await store!.addPayment(
         name: 'Janvier',
         amountCents: 500,
-        paidOn: DateTime(2027, 1, 1),
+        date: DateTime(2027, 1, 1),
       );
     });
 
@@ -286,7 +303,7 @@ void main() {
       await store!.addPayment(
         name: 'Café',
         amountCents: 1250,
-        paidOn: DateTime(2026, 12, 12),
+        date: DateTime(2026, 12, 12),
       );
     });
     addResult.complete(true);
@@ -324,7 +341,7 @@ void main() {
       await store!.addPayment(
         name: 'Café',
         amountCents: 1250,
-        paidOn: DateTime(2026, 12, 12),
+        date: DateTime(2026, 12, 12),
       );
     });
     addResult.complete(null);
@@ -355,7 +372,7 @@ void main() {
       await store!.addPayment(
         name: 'Train',
         amountCents: 800,
-        paidOn: DateTime(2027, 1, 1),
+        date: DateTime(2027, 1, 1),
       );
     });
 
@@ -387,7 +404,7 @@ void main() {
       await store!.addPayment(
         name: 'Train',
         amountCents: 800,
-        paidOn: DateTime(2027, 1, 1),
+        date: DateTime(2027, 1, 1),
       );
     });
     now = DateTime(2027, 1, 1, 8);
@@ -468,7 +485,7 @@ void main() {
         seeded = await store!.addPayment(
           name: 'Café',
           amountCents: 1250,
-          paidOn: DateTime(2026, 12, 12),
+          date: DateTime(2026, 12, 12),
         );
       });
 
@@ -498,10 +515,10 @@ void main() {
 
       await tester.runAsync(() async {
         await store!.updatePayment(
-          id: seeded.id,
+          payment: seeded,
           name: 'Café',
           amountCents: 1525,
-          paidOn: DateTime(2026, 12, 12),
+          date: DateTime(2026, 12, 12),
         );
       });
 
@@ -645,6 +662,13 @@ void main() {
     expect(find.text('Impossible de charger les dépenses.'), findsOneWidget);
     expect(find.text('Réessayer'), findsOneWidget);
 
+    await tester.tap(find.text('Réglages'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsPage), findsOneWidget);
+    await tester.tap(find.text('Retour'));
+    await tester.pumpAndSettle();
+    expect(find.text('Impossible de charger les dépenses.'), findsOneWidget);
+
     await tester.runAsync(() async {
       // A distinct factory keeps this repair connection separate from the
       // store connection owned by the Home widget.
@@ -672,6 +696,361 @@ void main() {
 
     await disposeApp(tester);
   });
+
+  const includedNote = 'Précommandes du mois incluses.';
+  const excludedNote = 'Précommandes du mois exclues.';
+  const preferenceLabel = 'Inclure les précommandes dans le total';
+  final settings = find.text('Réglages');
+  Finder preference() => find.bySemanticsLabel(preferenceLabel);
+
+  void expectPreference(WidgetTester tester, {required bool included}) {
+    expect(preference(), findsOneWidget);
+    expect(
+      tester
+          .getSemantics(preference())
+          .getSemanticsData()
+          .flagsCollection
+          .isToggled,
+      included ? Tristate.isTrue : Tristate.isFalse,
+    );
+  }
+
+  for (final unmount in <bool>[false, true]) {
+    testWidgets(
+      unmount
+          ? 'closes the connection if Home unmounts while reading preferences'
+          : 'closes a preference-read failure and retries with a new connection',
+      (tester) async {
+        await openTestStore(tester);
+        final path = '${tempDirectory!.path}/tana.db';
+        await tester.runAsync(() async {
+          await store!.setIncludePreorders(false);
+          await store!.close();
+          store = null;
+        });
+        final preferences = _PreferenceGate()..read = Completer<void>();
+        final factory = _GatedDatabaseFactory(
+          databaseFactoryFfiNoIsolate,
+          _ReadGate(),
+          preferences: preferences,
+        );
+        final pending = preferences.read!;
+        await tester.runAsync(() async {
+          store = await PaymentStore.open(factory: factory, path: path);
+        });
+        await tester.pumpWidget(
+          buildApp(
+            openStore: () async => store!,
+            now: () => DateTime(2026, 12, 12),
+          ),
+        );
+        await pumpUntilIdle(tester);
+        expect(preferences.reads, 1);
+        final unadopted = factory.lastOpened;
+        expect(unadopted.isOpen, isTrue);
+        expect(find.text(includedNote), findsNothing);
+        expect(find.text(excludedNote), findsNothing);
+        await tester.tap(settings);
+        await tester.pump();
+        expect(find.byType(SettingsPage), findsNothing);
+
+        if (unmount) {
+          await disposeApp(tester);
+          pending.complete();
+          await pumpUntilIdle(tester);
+          expect(unadopted.isOpen, isFalse);
+        } else {
+          pending.completeError(StateError('preference unavailable'));
+          await pumpUntilIdle(tester);
+          expect(unadopted.isOpen, isFalse);
+          expect(
+            find.text('Impossible de charger les dépenses.'),
+            findsOneWidget,
+          );
+          expect(find.text(includedNote), findsNothing);
+
+          preferences.read = null;
+          await tester.runAsync(() async {
+            store = await PaymentStore.open(factory: factory, path: path);
+          });
+          await tester.tap(find.text('Réessayer'));
+          await pumpUntilIdle(tester);
+          expect(preferences.reads, 2);
+          expect(find.text(excludedNote), findsOneWidget);
+          expect(find.text('Ajouter une dépense'), findsOneWidget);
+          await disposeApp(tester);
+        }
+      },
+    );
+  }
+
+  testWidgets('a pending setting blocks Back and repeat taps, then retries', (
+    tester,
+  ) async {
+    setSurface(tester, const Size(320, 640));
+    final semantics = tester.ensureSemantics();
+    await openTestStore(tester);
+    final path = '${tempDirectory!.path}/tana.db';
+    await tester.runAsync(() async {
+      await store!.addPayment(
+        name: 'Carnet',
+        amountCents: 1700,
+        date: DateTime(2026, 12, 31),
+        isPreorder: true,
+      );
+    });
+    final monthReads = _ReadGate();
+    final preferences = _PreferenceGate();
+    final factory = _GatedDatabaseFactory(
+      databaseFactoryFfiNoIsolate,
+      monthReads,
+      preferences: preferences,
+    );
+    await tester.runAsync(() async {
+      await store!.close();
+      store = await PaymentStore.open(factory: factory, path: path);
+    });
+    await tester.pumpWidget(
+      buildApp(
+        openStore: () async => store!,
+        now: () => DateTime(2026, 12, 12),
+        textScale: 1.6,
+        themeMode: ThemeMode.dark,
+      ),
+    );
+    await pumpUntilIdle(tester);
+    expect(find.text(includedNote), findsOneWidget);
+
+    monthReads.hold = true;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await pumpUntilCaptures(tester, monthReads, 1);
+    await tester.tap(settings);
+    await tester.pumpAndSettle();
+    expectPreference(tester, included: true);
+    expect(tester.getSize(preference()).height, greaterThanOrEqualTo(44));
+    expect(
+      tester
+          .getRect(preference())
+          .intersect(const Rect.fromLTWH(0, 0, 320, 640)),
+      tester.getRect(preference()),
+    );
+    expect(
+      find.text('Les précommandes restent visibles dans « À recevoir ».'),
+      findsOneWidget,
+    );
+
+    final switchFocus = Focus.of(tester.element(find.text(preferenceLabel)));
+    switchFocus.requestFocus();
+    await tester.pump();
+    final write = Completer<void>();
+    preferences.write = write;
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.binding.handlePopRoute();
+    await tester.tap(find.text('Retour'));
+    await tester.tap(preference());
+    await tester.pumpAndSettle();
+    expect(preferences.writes, 1);
+    expect(find.byType(SettingsPage), findsOneWidget);
+    expectPreference(tester, included: true);
+    expect(switchFocus.hasPrimaryFocus, isTrue);
+    expect(
+      tester
+          .getSemantics(preference())
+          .getSemanticsData()
+          .hasAction(SemanticsAction.tap),
+      isFalse,
+    );
+
+    const error = 'Impossible d’enregistrer la préférence.';
+    write.completeError(StateError('write interrupted'));
+    await tester.pumpAndSettle();
+    expectPreference(tester, included: true);
+    expect(
+      tester
+          .getSemantics(find.bySemanticsLabel(error))
+          .getSemanticsData()
+          .flagsCollection
+          .isLiveRegion,
+      isTrue,
+    );
+
+    final retry = Completer<void>();
+    preferences.write = retry;
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pumpAndSettle();
+    expect(preferences.writes, 2);
+    expectPreference(tester, included: true);
+    expect(find.text(error), findsNothing);
+    retry.complete();
+    await tester.pumpAndSettle();
+    expectPreference(tester, included: false);
+
+    await tester.tap(find.text('Retour'));
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'home-settings');
+    expect(find.text(excludedNote), findsOneWidget);
+    expect(find.text('0,00\u00a0€'), findsOneWidget);
+    expect(find.text('Carnet'), findsOneWidget);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expectPreference(tester, included: false);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsPage), findsNothing);
+    expect(monthReads.captured, 1);
+    expect(monthReads.releaseNext(), isTrue);
+    await pumpUntilIdle(tester);
+    expect(find.text(excludedNote), findsOneWidget);
+    expect(find.text('0,00\u00a0€'), findsOneWidget);
+    expect(find.text('Carnet'), findsOneWidget);
+    await disposeApp(tester);
+    semantics.dispose();
+  });
+
+  for (final size in const <Size>[Size(390, 844), Size(320, 640)]) {
+    for (final mode in const <ThemeMode>[ThemeMode.light, ThemeMode.dark]) {
+      for (final count in <int>[0, 1, 6]) {
+        testWidgets('$count preorders fit at ${size.width.toInt()}x'
+            '${size.height.toInt()} in ${mode.name}', (tester) async {
+          setSurface(tester, size);
+          final semantics = tester.ensureSemantics();
+          await openTestStore(tester);
+          final entries = <Payment>[];
+          await tester.runAsync(() async {
+            for (var index = count - 1; index >= 0; index--) {
+              final name = switch ((count, index.isEven)) {
+                (6, true) => 'Équipement pour le voyage ' * 3,
+                (6, false) => 'A' * 80,
+                _ => 'Carnet',
+              };
+              entries.add(
+                await store!.addPayment(
+                  name: '$name ${index + 1}',
+                  amountCents: 1250 + index,
+                  date: DateTime(2026, 12, index + 1),
+                  isPreorder: true,
+                ),
+              );
+            }
+          });
+          final opened = <LedgerExpense>[];
+          await tester.pumpWidget(
+            buildApp(
+              openStore: () async => store!,
+              now: () => DateTime(2026, 12, 12),
+              themeMode: mode,
+              onOpenExpense: (_, expense, _) async => opened.add(expense),
+            ),
+          );
+          await pumpUntilIdle(tester);
+
+          final total = entries.fold(
+            BigInt.zero,
+            (sum, payment) => sum + BigInt.from(payment.amountCents),
+          );
+          final totalText = find.text(formatPaymentAmount(total));
+          expect(totalText, count == 1 ? findsNWidgets(2) : findsOneWidget);
+          if (size.height == 844) {
+            for (final control in [
+              find.text('Ajouter une dépense'),
+              totalText.first,
+            ]) {
+              expect(tester.getRect(control).top, greaterThanOrEqualTo(0));
+              expect(
+                tester.getRect(control).bottom,
+                lessThanOrEqualTo(size.height),
+              );
+            }
+          }
+          expect(
+            find.text('Aucune précommande ce mois-ci.'),
+            count == 0 ? findsOneWidget : findsNothing,
+          );
+          final section = find
+              .ancestor(of: find.text('À recevoir'), matching: find.byType(Row))
+              .first;
+          expect(
+            find.descendant(
+              of: section,
+              matching: find.text(count.toString().padLeft(2, '0')),
+            ),
+            findsOneWidget,
+          );
+          var previousBottom = 0.0;
+          for (final entry in entries.reversed) {
+            final card = find.byKey(ValueKey('preorder:${entry.id}'));
+            final rect = tester.getRect(card);
+            expect(rect.top, greaterThanOrEqualTo(previousBottom));
+            previousBottom = rect.bottom;
+            expect(rect.left, greaterThanOrEqualTo(0));
+            expect(rect.right, lessThanOrEqualTo(size.width));
+            expect(rect.height, greaterThanOrEqualTo(44));
+            final amount = formatPaymentAmount(BigInt.from(entry.amountCents));
+            final name = find.text(entry.name);
+            if (count == 6) {
+              expect(tester.getSize(name).height, greaterThan(20));
+            }
+            for (final child in [name, find.text(amount), find.byType(Icon)]) {
+              final inside = find.descendant(of: card, matching: child);
+              final bounds = tester.getRect(inside);
+              expect(bounds.intersect(rect), bounds);
+            }
+          }
+          if (entries.isNotEmpty) {
+            final last = entries.first;
+            final card = find.byKey(ValueKey('preorder:${last.id}'));
+            final name = find.text(last.name);
+            await tester.ensureVisible(card);
+            await tester.pumpAndSettle();
+            expect(name.hitTestable(), findsOneWidget);
+            final label = find.bySemanticsLabel(
+              'Sortie le ${formatPaymentLongDate(last.date)}, ${last.name}, '
+              '${formatPaymentAmount(BigInt.from(last.amountCents))}',
+            );
+            expect(label, findsOneWidget);
+            expect(
+              tester
+                  .getSemantics(label)
+                  .getSemanticsData()
+                  .hasAction(SemanticsAction.tap),
+              isTrue,
+            );
+            await tester.tap(name);
+            await tester.pump();
+            final focus = Focus.of(tester.element(name));
+            focus.requestFocus();
+            await tester.pump();
+            await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+            await tester.sendKeyEvent(LogicalKeyboardKey.space);
+            await tester.pumpAndSettle();
+            expect(opened.map((entry) => (entry as Payment).id), [
+              last.id,
+              last.id,
+              last.id,
+            ]);
+            final ring =
+                tester
+                        .widget<AnimatedContainer>(
+                          find.descendant(
+                            of: card,
+                            matching: find.byType(AnimatedContainer),
+                          ),
+                        )
+                        .foregroundDecoration!
+                    as BoxDecoration;
+            expect(
+              (ring.border! as Border).top.color,
+              HaloColors.of(tester.element(card)).focus,
+            );
+          }
+          expect(tester.takeException(), isNull);
+          await disposeApp(tester);
+          semantics.dispose();
+        });
+      }
+    }
+  }
 
   testWidgets('exposes headings and focuses the month title only on entry', (
     tester,
@@ -850,7 +1229,7 @@ void main() {
       await store!.addPayment(
         name: 'Café',
         amountCents: 1250,
-        paidOn: DateTime(2026, 12, 5),
+        date: DateTime(2026, 12, 5),
       );
       await store!.addRecurringCharge(
         kind: RecurringKind.subscription,
@@ -954,7 +1333,7 @@ void main() {
           await store!.addPayment(
             name: 'Café',
             amountCents: 1250,
-            paidOn: DateTime(2026, 12, 12),
+            date: DateTime(2026, 12, 12),
           );
           await store!.addRecurringCharge(
             kind: RecurringKind.subscription,
@@ -1045,20 +1424,40 @@ class _ReadGate {
   bool releaseNext() => releaseAt(0);
 }
 
+class _PreferenceGate {
+  Completer<void>? read;
+  Completer<void>? write;
+  int reads = 0;
+  int writes = 0;
+
+  Future<void> beforeRead() async {
+    reads++;
+    await read?.future;
+  }
+
+  Future<void> beforeWrite() async {
+    writes++;
+    await write?.future;
+  }
+}
+
 class _GatedDatabaseFactory implements DatabaseFactory {
-  _GatedDatabaseFactory(this._inner, this._gate);
+  _GatedDatabaseFactory(this._inner, this._gate, {this.preferences});
 
   final DatabaseFactory _inner;
   final _ReadGate _gate;
+  final _PreferenceGate? preferences;
+  late Database lastOpened;
 
   @override
   Future<Database> openDatabase(
     String path, {
     OpenDatabaseOptions? options,
   }) async {
-    return _GatedDatabase(
+    return lastOpened = _GatedDatabase(
       await _inner.openDatabase(path, options: options),
       _gate,
+      preferences,
     );
   }
 
@@ -1084,10 +1483,11 @@ class _GatedDatabaseFactory implements DatabaseFactory {
 }
 
 class _GatedDatabase implements Database {
-  _GatedDatabase(this._inner, this._gate);
+  _GatedDatabase(this._inner, this._gate, this._preferences);
 
   final Database _inner;
   final _ReadGate _gate;
+  final _PreferenceGate? _preferences;
 
   @override
   String get path => _inner.path;
@@ -1108,12 +1508,17 @@ class _GatedDatabase implements Database {
     Map<String, Object?> values, {
     String? nullColumnHack,
     ConflictAlgorithm? conflictAlgorithm,
-  }) => _inner.insert(
-    table,
-    values,
-    nullColumnHack: nullColumnHack,
-    conflictAlgorithm: conflictAlgorithm,
-  );
+  }) async {
+    if (table == 'ledger_preferences') {
+      await _preferences?.beforeWrite();
+    }
+    return _inner.insert(
+      table,
+      values,
+      nullColumnHack: nullColumnHack,
+      conflictAlgorithm: conflictAlgorithm,
+    );
+  }
 
   @override
   Future<int> update(
@@ -1142,18 +1547,23 @@ class _GatedDatabase implements Database {
     String? orderBy,
     int? limit,
     int? offset,
-  }) => _inner.query(
-    table,
-    distinct: distinct,
-    columns: columns,
-    where: where,
-    whereArgs: whereArgs,
-    groupBy: groupBy,
-    having: having,
-    orderBy: orderBy,
-    limit: limit,
-    offset: offset,
-  );
+  }) async {
+    if (table == 'ledger_preferences') {
+      await _preferences?.beforeRead();
+    }
+    return _inner.query(
+      table,
+      distinct: distinct,
+      columns: columns,
+      where: where,
+      whereArgs: whereArgs,
+      groupBy: groupBy,
+      having: having,
+      orderBy: orderBy,
+      limit: limit,
+      offset: offset,
+    );
+  }
 
   @override
   Future<List<Map<String, Object?>>> rawQuery(

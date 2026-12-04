@@ -4,6 +4,7 @@ import '../halo/halo.dart';
 
 const String paymentRecurrenceLabel = 'Récurrence';
 const String paymentDateLabel = 'Date du paiement';
+const String preorderReleaseDateLabel = 'Date de sortie';
 const String firstChargeDateLabel = 'Date du premier prélèvement';
 
 Future<DateTime?> pickEntryDate(

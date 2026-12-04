@@ -54,6 +54,7 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
   RecurringKind? _kind;
   _Service? _service;
   RecurrenceCadence? _cadence;
+  bool _isPreorder = false;
   String? _name;
   int? _amountCents;
   DateTime? _oneOffDate;
@@ -65,6 +66,10 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
   bool get _isSubscription => _kind == RecurringKind.subscription;
   String get _typeLabel =>
       _isSubscription ? kSubscriptionTypeLabel : kPaymentTypeLabel;
+  String get _oneOffDateLabel =>
+      _isPreorder ? preorderReleaseDateLabel : paymentDateLabel;
+  DateTime? get _selectedDate =>
+      _cadence == null ? _oneOffDate : _firstChargeOn;
   String get _resolvedName => switch (_service) {
     null || _Service.other => _name!,
     final service => service.label,
@@ -78,7 +83,7 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
     if (!_isSubscription || _service == _Service.other) _Step.nameEntry,
     _Step.amount,
     _Step.recurrence,
-    if (_cadence != null) _Step.date,
+    if (_isPreorder || _cadence != null) _Step.date,
     _Step.recap,
   ];
 
@@ -130,6 +135,7 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
     _amountInput.clear();
     _name = null;
     _amountCents = null;
+    _isPreorder = false;
     _cadence = null;
     _oneOffDate = null;
     _firstChargeOn = null;
@@ -158,6 +164,20 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
     if (_fieldError != null) setState(() => _fieldError = null);
   }
 
+  void _togglePreorder() {
+    if (_step != _Step.nameEntry ||
+        _kind != RecurringKind.payment ||
+        !_canInteract) {
+      return;
+    }
+    setState(() {
+      _isPreorder = !_isPreorder;
+      _cadence = null;
+      _oneOffDate = null;
+      _firstChargeOn = null;
+    });
+  }
+
   void _submitName() {
     if (_step != _Step.nameEntry || !_canInteract) return;
     final name = _nameInput.text.trim();
@@ -181,27 +201,34 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
   }
 
   void _selectCadence(RecurrenceCadence? cadence) {
-    if (_step != _Step.recurrence || !_canInteract) return;
+    if (_step != _Step.recurrence ||
+        !_canInteract ||
+        (_isPreorder && cadence != null)) {
+      return;
+    }
     _cadence = cadence;
-    if (cadence == null) {
-      _oneOffDate ??= DateUtils.dateOnly(widget.now());
-    } else {
+    if (cadence != null) {
       _firstChargeOn ??= DateUtils.dateOnly(widget.now());
+    } else if (!_isPreorder) {
+      _oneOffDate ??= DateUtils.dateOnly(widget.now());
     }
     _advance();
   }
 
   void _confirmDate() {
-    if (_step == _Step.date && _canInteract) _advance();
+    if (_step == _Step.date && _selectedDate != null && _canInteract) {
+      _advance();
+    }
   }
 
   Future<void> _pickDate(_Step step) async {
     if (step != _step || !_canInteract) return;
-    final recurring = step == _Step.date;
+    final recurring = _cadence != null;
+    final now = widget.now();
     final date = await pickEntryDate(
       context,
-      selectedOn: recurring ? _firstChargeOn! : _oneOffDate!,
-      now: widget.now(),
+      selectedOn: _selectedDate ?? now,
+      now: now,
     );
     if (date == null || !mounted || step != _step || !_canInteract) return;
     setState(() {
@@ -226,7 +253,8 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
         await widget.store.addPayment(
           name: _resolvedName,
           amountCents: _amountCents!,
-          paidOn: _oneOffDate!,
+          date: _oneOffDate!,
+          isPreorder: _isPreorder,
         );
       } else {
         await widget.store.addRecurringCharge(
@@ -259,7 +287,10 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
         _typeLabel,
         _isSubscription ? 'Nom du service' : 'Nom de la dépense',
       ),
-      _Step.date => (_resolvedName, firstChargeDateLabel),
+      _Step.date => (
+        _resolvedName,
+        _isPreorder ? preorderReleaseDateLabel : firstChargeDateLabel,
+      ),
       _ => (_resolvedName, _step.label),
     };
     final stepNumber = (_path.indexOf(_step) + 1).toString().padLeft(2, '0');
@@ -291,6 +322,7 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
   }
 
   Widget _buildStep(BuildContext context) {
+    final selectedDate = _selectedDate;
     return switch (_step) {
       _Step.type => _choiceRow([
         _PaymentChoice(
@@ -321,6 +353,13 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
         controller: _nameInput,
         label: _Step.nameEntry.label,
         onNext: _submitName,
+        extra: _kind == RecurringKind.payment
+            ? _PaymentChoice(
+                label: kPreorderTypeLabel,
+                checked: _isPreorder,
+                onPressed: _togglePreorder,
+              )
+            : null,
       ),
       _Step.amount => _inputStep(
         controller: _amountInput,
@@ -331,35 +370,38 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
       ),
       _Step.recurrence => Column(
         children: [
-          if (!_isSubscription) ...[
+          if (!_isSubscription)
             _PaymentChoice(
               label: kOneOffRecurrenceLabel,
               onPressed: () => _selectCadence(null),
             ),
+          if (!_isPreorder) ...[
+            if (!_isSubscription) const SizedBox(height: 10),
+            _PaymentChoice(
+              label: 'Tous les mois',
+              onPressed: () => _selectCadence(RecurrenceCadence.monthly),
+            ),
             const SizedBox(height: 10),
+            _PaymentChoice(
+              label: 'Tous les ans',
+              onPressed: () => _selectCadence(RecurrenceCadence.yearly),
+            ),
           ],
-          _PaymentChoice(
-            label: 'Tous les mois',
-            onPressed: () => _selectCadence(RecurrenceCadence.monthly),
-          ),
-          const SizedBox(height: 10),
-          _PaymentChoice(
-            label: 'Tous les ans',
-            onPressed: () => _selectCadence(RecurrenceCadence.yearly),
-          ),
         ],
       ),
       _Step.date => Column(
         children: [
           PaymentProperty(
             label: _Step.date.label,
-            value: formatPaymentLongDate(_firstChargeOn!),
+            value: selectedDate == null
+                ? 'Choisir une date'
+                : formatPaymentLongDate(selectedDate),
             onPressed: () => _pickDate(_Step.date),
           ),
           const SizedBox(height: 17),
           HaloPrimaryButton(
             label: 'Suivant',
-            onPressed: _confirmDate,
+            onPressed: selectedDate == null ? null : _confirmDate,
             expand: true,
           ),
         ],
@@ -388,6 +430,7 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
     required VoidCallback onNext,
     String? hintText,
     TextInputType? keyboardType,
+    Widget? extra,
   }) {
     return Column(
       children: [
@@ -404,6 +447,7 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
           onEditingComplete: onNext,
         ),
         const SizedBox(height: 17),
+        if (extra != null) ...[extra, const SizedBox(height: 17)],
         HaloPrimaryButton(label: 'Suivant', onPressed: onNext, expand: true),
       ],
     );
@@ -416,7 +460,10 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
       children: [
         PaymentProperties(
           rows: [
-            PaymentProperty(label: 'Type', value: _typeLabel),
+            PaymentProperty(
+              label: 'Type',
+              value: _isPreorder ? kPreorderTypeLabel : _typeLabel,
+            ),
             PaymentProperty(label: 'Nom', value: _resolvedName),
             PaymentProperty(
               label: 'Montant',
@@ -429,10 +476,8 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
                   : formatRecurringCadence(cadence),
             ),
             PaymentProperty(
-              label: cadence == null ? paymentDateLabel : firstChargeDateLabel,
-              value: formatPaymentLongDate(
-                cadence == null ? _oneOffDate! : _firstChargeOn!,
-              ),
+              label: cadence == null ? _oneOffDateLabel : firstChargeDateLabel,
+              value: formatPaymentLongDate(_selectedDate!),
               onPressed: cadence == null ? () => _pickDate(_Step.recap) : null,
               enabled: !_saving,
             ),
@@ -465,26 +510,32 @@ class _PaymentChoice extends StatelessWidget {
   const _PaymentChoice({
     required this.label,
     this.icon,
+    this.checked,
     required this.onPressed,
   });
 
   final String label;
   final IconData? icon;
+  final bool? checked;
   final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
     final colors = HaloColors.of(context);
     final icon = this.icon;
-    return SizedBox(
+    final checked = this.checked;
+    final key = SizedBox(
       width: double.infinity,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: colors.keyFace,
-          ),
+          color: checked == true ? colors.wash : null,
+          gradient: checked == true
+              ? null
+              : LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: colors.keyFace,
+                ),
           borderRadius: BorderRadius.circular(13),
           boxShadow: [colors.panelShadow],
         ),
@@ -494,22 +545,43 @@ class _PaymentChoice extends StatelessWidget {
             context,
             padding: const EdgeInsets.all(14),
             minHeight: icon == null ? 52 : 92,
-            restingSide: BorderSide(color: colors.inputRim),
+            restingSide: BorderSide(
+              color: checked == true ? colors.accent : colors.inputRim,
+            ),
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (icon != null) ...[
-                ExcludeSemantics(
-                  child: Icon(icon, size: 26, color: colors.dateInk),
+          child: checked == null
+              ? Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (icon != null) ...[
+                      ExcludeSemantics(
+                        child: Icon(icon, size: 26, color: colors.dateInk),
+                      ),
+                      const SizedBox(height: 7),
+                    ],
+                    Text(label, textAlign: TextAlign.center),
+                  ],
+                )
+              : Row(
+                  children: [
+                    Expanded(child: Text(label)),
+                    const SizedBox(width: 8),
+                    ExcludeSemantics(
+                      child: Icon(
+                        checked
+                            ? Icons.check_box_outlined
+                            : Icons.check_box_outline_blank,
+                        color: checked ? colors.accent : colors.dateInk,
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 7),
-              ],
-              Text(label, textAlign: TextAlign.center),
-            ],
-          ),
         ),
       ),
+    );
+    if (checked == null) return key;
+    return MergeSemantics(
+      child: Semantics(checked: checked, child: key),
     );
   }
 }

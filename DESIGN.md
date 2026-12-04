@@ -112,7 +112,7 @@ Panel-by-panel wizard with one central decision per screen. Sticky top bar: "Ret
 | Name | Name field; for a payment, a full-width `Précommande` row with the checkbox on the right. | `Suivant` |
 | Montant | Prominent amount field, `inputmode="decimal"`, placeholder `0,00`. | `Suivant` |
 | Récurrence | `Une seule fois`, `Tous les mois`, `Tous les ans`, according to type. | Choice → Date or Summary |
-| Date | Release date (preorder) or `Date du premier prélèvement` (recurring, defaults to today). | `Suivant` |
+| Date | Explicitly chosen `Date de sortie` (preorder) or `Date du premier prélèvement` (recurring, defaults to today). | `Suivant` |
 | Récapitulatif | Type, name, amount, recurrence, date; date editable for a one-off payment. | `Enregistrer` |
 
 Branches:
@@ -132,8 +132,7 @@ Presentation: choice cards and fields follow §7. The `Précommande` row is a si
 
 From Detail, "Modifier" opens a form titled "Modifier la fiche" with, in order: Nom, Montant (€), Type, Récurrence, Date, then "Enregistrer les modifications".
 
-- On a saved one-off payment, `Type · Paiement` and `Récurrence · Ponctuelle` are read-only. Edit Nom, Montant (€), or `Date du paiement`.
-- For types with an editable Type, changing it resets the allowed recurrence choices. `Précommande` disables recurrence. The date label follows type and recurrence.
+- Type (`Paiement` or `Précommande`) and `Récurrence · Ponctuelle` are read-only. Edit Nom, Montant (€), or the date (`Date du paiement` or `Date de sortie`).
 - Retour and system Back discard unsaved changes.
 - Saving updates the record, returns to Detail, and announces `Fiche enregistrée.` through the status region.
 - Home recalculates the displayed month. If the date moves outside that month, the updated Detail stays open and the payment no longer contributes to that month’s list or total.
@@ -352,6 +351,7 @@ Density: keep the preorder list airier than the expense ledger; both stay compac
 ### 8.2 Primary button
 
 - Vertical gradient, 1 px `--halo-rim` border, radius from §7 (100 px for the add pill), minimum height 46 px.
+- Disabled: flat `--paper` surface, 1 px `--line` border, `--soft` label, no gradient or shadow. Size stays the same.
 - Light relief: `inset 0 1px 0 #ffffffb8`, `inset 0 -1px 0 #1a27458a`, `0 2px 7px #2032524d`. Dark relief: `inset 0 1px 0 #ffffff4d`, `inset 0 -1px 0 #16223ba8`, `0 3px 8px #0d1830a8`.
 - Hover: `filter: brightness(1.06)`.
 - Active: translate down 1 px; shadow `inset 0 2px 5px #101c3399`.

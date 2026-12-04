@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show CheckedState, Tristate;
 
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
@@ -9,9 +10,12 @@ import 'package:tana/main.dart';
 import 'package:tana/halo/halo.dart';
 import 'package:tana/payments/payment_format.dart';
 import 'package:tana/payments/payment_store.dart';
+import 'package:tana/payments/recurrence.dart';
 
 const _deleteLabel = 'Supprimer';
 const _deleteTitle = 'Supprimer ce paiement ?';
+const _releaseDateLabel = 'Date de sortie';
+const _includePreordersLabel = 'Inclure les précommandes dans le total';
 
 Finder _deleteDialogAction(String label) => find.descendant(
   of: find.byType(AlertDialog),
@@ -39,7 +43,7 @@ void main() {
     expect(Focus.of(title).hasPrimaryFocus, isTrue);
     await app.tap('Paiement');
     expect(find.text('Étape 02 · Nom'), findsOneWidget);
-    expect(find.text('Précommande'), findsNothing);
+    expect(find.text('Précommande'), findsOneWidget);
     expect(app.input.focusNode.hasFocus, isTrue);
     expect(tester.testTextInput.isVisible, isTrue);
     await app.enter('   ');
@@ -145,6 +149,303 @@ void main() {
     expect(find.text('Décembre 2026'), findsOneWidget);
   });
 
+  _flowTest('creates preorders only in their chosen release month', (
+    app,
+  ) async {
+    final tester = app.tester;
+    await app.tap('Ajouter une dépense');
+    await app.tap('Paiement');
+    await app.enter('Figurine');
+    await app.tap('Suivant');
+    await app.enter('17');
+    await app.tap('Suivant');
+    await app.tap('Tous les mois');
+    expect(find.text('Étape 05 · Date'), findsOneWidget);
+    await app.tap('Retour');
+    await app.systemBack();
+    await app.tap('Retour');
+    expect(app.input.controller.text, 'Figurine');
+
+    await app.tap('Précommande');
+    await app.enter('   ');
+    await app.submitField();
+    expect(find.text(kInvalidPaymentNameMessage), findsOneWidget);
+    await app.enter('Figurine');
+    await app.tap('Suivant');
+    expect(app.input.controller.text, '17');
+    await app.enter('0');
+    await app.submitField();
+    expect(find.text(kInvalidPaymentAmountMessage), findsOneWidget);
+    await app.enter('17');
+    await app.tap('Suivant');
+    expect(find.text('Tous les mois'), findsNothing);
+    expect(find.text('Tous les ans'), findsNothing);
+    await app.tap('Une seule fois');
+    expect(find.text('Étape 05 · Date'), findsOneWidget);
+    expect(find.text(_releaseDateLabel), findsOneWidget);
+    await app.tap('Choisir une date');
+    expect(
+      tester
+          .widget<DatePickerDialog>(find.byType(DatePickerDialog))
+          .initialDate,
+      DateTime(2026, 12, 12),
+    );
+    await app.tap('Annuler');
+    expect(find.text('Choisir une date'), findsOneWidget);
+    final next = find.widgetWithText(HaloPrimaryButton, 'Suivant');
+    BoxDecoration nextFace() => tester
+        .widget<AnimatedContainer>(
+          find.descendant(of: next, matching: find.byType(AnimatedContainer)),
+        )
+        .decoration! as BoxDecoration;
+    expect(tester.widget<HaloPrimaryButton>(next).onPressed, isNull);
+    final disabledFace = nextFace();
+    expect(disabledFace.gradient, isNull);
+    expect(disabledFace.color, isNotNull);
+    expect(disabledFace.boxShadow, isEmpty);
+    await app.tap('Choisir une date');
+    await app.chooseDate(day: '30');
+    expect(nextFace().gradient, isNotNull);
+    expect(nextFace().boxShadow, isNotEmpty);
+    await app.tap('Suivant');
+    expect(find.text('Étape 06 · Récapitulatif'), findsOneWidget);
+    await app.tap('Retour');
+    expect(find.text('30 décembre 2026'), findsOneWidget);
+    await app.tap('Suivant');
+    await app.tap(_releaseDateLabel);
+    await app.chooseDate(day: '31');
+    for (final label in [
+      'Type',
+      'Précommande',
+      'Récurrence',
+      'Ponctuelle',
+      _releaseDateLabel,
+      '31 décembre 2026',
+    ]) {
+      expect(find.text(label), findsOneWidget);
+    }
+    await app.save();
+    await app.waitFor(find.text('Figurine'));
+    expect(
+      tester
+          .getSemantics(find.text('Fiche enregistrée.'))
+          .flagsCollection
+          .isLiveRegion,
+      isTrue,
+    );
+    expect(find.text('17,00\u00a0€'), findsNWidgets(2));
+    await app.tap('Figurine');
+    app.expectDetail(
+      'Figurine',
+      '17,00\u00a0€',
+      '31 décembre 2026',
+      preorder: true,
+    );
+    await app.tap('Retour');
+
+    await app.addPreorder('Sac', '30', day: '1', monthTooltip: 'Mois suivant');
+    await app.waitFor(find.text('Figurine'));
+    expect(find.text('Sac'), findsNothing);
+    expect(find.text('17,00\u00a0€'), findsNWidgets(2));
+    app.now = DateTime(2027, 1, 1);
+    await app.relaunch();
+    expect(find.text('Figurine'), findsNothing);
+    expect(find.text('30,00\u00a0€'), findsNWidgets(2));
+    await app.tap('Sac');
+    app.expectDetail('Sac', '30,00\u00a0€', '1 janvier 2027', preorder: true);
+  });
+
+  _flowTest('scrolls the preorder key above the keyboard at compact size', (
+    app,
+  ) async {
+    final tester = app.tester;
+    tester.view.physicalSize = const Size(320, 640);
+    await tester.pumpAndSettle();
+    await app.tap('Ajouter une dépense');
+    await app.tap('Paiement');
+    expect(tester.testTextInput.isVisible, isTrue);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 280);
+    await tester.pumpAndSettle();
+    await app.enter('Jeu');
+    final preorder = find.text('Précommande');
+    await tester.ensureVisible(preorder);
+    expect(preorder.hitTestable(), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pumpAndSettle();
+    expect(Focus.of(tester.element(preorder)).hasPrimaryFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pumpAndSettle();
+    expect(preorder.hitTestable(), findsOneWidget);
+    expect(
+      tester
+          .getSemantics(find.bySemanticsLabel('Précommande'))
+          .flagsCollection
+          .isChecked,
+      CheckedState.isTrue,
+    );
+    expect(tester.takeException(), isNull, reason: 'Name with keyboard');
+    await app.tap('Suivant');
+    expect(find.text('Étape 03 · Montant'), findsOneWidget);
+    expect(tester.takeException(), isNull, reason: 'Amount with keyboard');
+  });
+
+  _flowTest('edits the release date and deletes a different preorder', (
+    app,
+  ) async {
+    final tester = app.tester;
+    await app.addPreorder('Figurine', '17', day: '31');
+    await app.waitFor(find.text('Figurine'));
+    await app.addPreorder('Album', '3', day: '1');
+    await app.waitFor(find.text('20,00\u00a0€'));
+    await app.tap('Figurine');
+    for (final back in [() => app.tap('Retour'), app.systemBack]) {
+      await app.tap('Modifier');
+      expect(find.text('Précommande'), findsWidgets);
+      expect(find.text('Ponctuelle'), findsOneWidget);
+      await tester.enterText(app.editName, 'Brouillon');
+      await app.tap(_releaseDateLabel);
+      await app.chooseDate(monthTooltip: 'Mois suivant', day: '1');
+      await back();
+      app.expectDetail(
+        'Figurine',
+        '17,00\u00a0€',
+        '31 décembre 2026',
+        preorder: true,
+      );
+      expect(find.text('Fiche enregistrée.'), findsNothing);
+    }
+
+    await app.tap('Modifier');
+    await tester.enterText(app.editName, 'Figurine collector');
+    await tester.enterText(app.editAmount, '18');
+    await app.tap(_releaseDateLabel);
+    await app.chooseDate(monthTooltip: 'Mois suivant', day: '1');
+    await app.saveEdit();
+    app.expectDetail(
+      'Figurine collector',
+      '18,00\u00a0€',
+      '1 janvier 2027',
+      preorder: true,
+    );
+    expect(
+      tester
+          .getSemantics(find.text('Fiche enregistrée.'))
+          .flagsCollection
+          .isLiveRegion,
+      isTrue,
+    );
+    await app.systemBack();
+    await app.waitFor(find.text('Album'));
+    expect(find.text('Figurine collector'), findsNothing);
+    expect(find.text('3,00\u00a0€'), findsNWidgets(2));
+    await app.tap('Album');
+    await app.tap(_deleteLabel);
+    await app.tap('Annuler');
+    app.expectDetail('Album', '3,00\u00a0€', '1 décembre 2026', preorder: true);
+    await app.tap(_deleteLabel);
+    await app.confirmDelete();
+    final emptyShelf = find.text('Aucune précommande ce mois-ci.');
+    await app.waitFor(emptyShelf);
+    await tester.pumpAndSettle();
+    expect(find.text('Album'), findsNothing);
+    expect(find.text('0,00\u00a0€'), findsOneWidget);
+    await app.relaunch();
+    expect(emptyShelf, findsOneWidget);
+    expect(find.text('0,00\u00a0€'), findsOneWidget);
+    app.now = DateTime(2027, 1, 1);
+    await app.relaunch();
+    await app.tap('Figurine collector');
+    app.expectDetail(
+      'Figurine collector',
+      '18,00\u00a0€',
+      '1 janvier 2027',
+      preorder: true,
+    );
+  });
+
+  _flowTest('toggles only the monthly total and persists the setting', (
+    app,
+  ) async {
+    final tester = app.tester;
+    final switchLabel = find.bySemanticsLabel(_includePreordersLabel);
+    Tristate toggleState() =>
+        tester.getSemantics(switchLabel).flagsCollection.isToggled;
+
+    void expectDecember({required bool included}) {
+      expect(
+        find.text(included ? '40,00\u00a0€' : '20,00\u00a0€'),
+        findsOneWidget,
+      );
+      expect(
+        find.text(
+          included
+              ? 'Précommandes du mois incluses.'
+              : 'Précommandes du mois exclues.',
+        ),
+        findsOneWidget,
+      );
+      for (final section in ['À recevoir', 'Dépenses']) {
+        expect(
+          find.descendant(
+            of: find.ancestor(
+              of: find.text(section),
+              matching: find.byType(Row),
+            ),
+            matching: find.text('02'),
+          ),
+          findsOneWidget,
+        );
+      }
+      final cards = [find.text('Album'), find.text('Figurine')];
+      for (final card in cards) {
+        expect(card, findsOneWidget);
+      }
+      expect(
+        tester.getTopLeft(cards.first).dy,
+        lessThan(tester.getTopLeft(cards.last).dy),
+      );
+      expect(find.text('Sac'), findsNothing);
+      expect(find.text('Café'), findsOneWidget);
+      expect(find.text('Musique'), findsOneWidget);
+    }
+
+    expectDecember(included: true);
+    for (final include in [false, true, false]) {
+      await app.tap('Réglages');
+      expect(find.text('Préférences'), findsOneWidget);
+      expect(
+        find.text('Les précommandes restent visibles dans « À recevoir ».'),
+        findsOneWidget,
+      );
+      expect(toggleState(), include ? Tristate.isFalse : Tristate.isTrue);
+      await app.tap(_includePreordersLabel);
+      final committed = include ? Tristate.isTrue : Tristate.isFalse;
+      for (var frame = 0; frame < 60 && toggleState() != committed; frame++) {
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(toggleState(), committed);
+      await app.tap('Retour');
+      expectDecember(included: include);
+      expect(
+        Focus.of(tester.element(find.text('Réglages'))).hasPrimaryFocus,
+        isTrue,
+      );
+    }
+    await app.relaunch();
+    expectDecember(included: false);
+    await app.tap('Réglages');
+    expect(toggleState(), Tristate.isFalse);
+    await app.systemBack();
+    expectDecember(included: false);
+    expect(
+      Focus.of(tester.element(find.text('Réglages'))).hasPrimaryFocus,
+      isTrue,
+    );
+  }, seed: _seedDecemberPreorders);
+
   _flowTest('keyboard activation of Retour focuses the previous input', (
     app,
   ) async {
@@ -204,7 +505,7 @@ void main() {
       () => app.store.readMonth(DateTime(2027, 1)),
     );
     expect(january?.expenses.single.name, 'Train');
-    expect(january?.totalCents, BigInt.from(800));
+    expect(january?.totalCents(includePreorders: true), BigInt.from(800));
 
     final binding = app.tester.binding;
     for (final state in [
@@ -246,12 +547,12 @@ void main() {
       await store.addPayment(
         name: 'Café',
         amountCents: 1250,
-        paidOn: DateTime(2026, 12, 31),
+        date: DateTime(2026, 12, 31),
       );
       await store.addPayment(
         name: 'Train',
         amountCents: 800,
-        paidOn: DateTime(2027, 1, 1),
+        date: DateTime(2027, 1, 1),
       );
     },
   );
@@ -770,6 +1071,7 @@ void main() {
     await app.tap('Ajouter une dépense');
     await app.tap('Abonnement');
     await app.tap('Autre');
+    expect(find.text('Précommande'), findsNothing);
     expect(find.text('Étape 03 · Nom'), findsOneWidget);
     expect(find.text('Nom du service'), findsOneWidget);
     expect(app.input.focusNode.hasFocus, isTrue);
@@ -1179,16 +1481,43 @@ void main() {
   }
 }
 
+Future<void> _seedDecemberPreorders(PaymentStore store) async {
+  await store.addPayment(
+    name: 'Café',
+    amountCents: 1250,
+    date: DateTime(2026, 12, 12),
+  );
+  await store.addRecurringCharge(
+    kind: RecurringKind.subscription,
+    name: 'Musique',
+    amountCents: 750,
+    cadence: RecurrenceCadence.monthly,
+    firstChargeOn: DateTime(2026, 12, 12),
+  );
+  for (final (name, cents, date) in [
+    ('Figurine', 1700, DateTime(2026, 12, 31)),
+    ('Album', 300, DateTime(2026, 12, 1)),
+    ('Sac', 3000, DateTime(2027, 1, 1)),
+  ]) {
+    await store.addPayment(
+      name: name,
+      amountCents: cents,
+      date: date,
+      isPreorder: true,
+    );
+  }
+}
+
 Future<void> _seedDecemberPayments(PaymentStore store) async {
   await store.addPayment(
     name: 'Café',
     amountCents: 1250,
-    paidOn: DateTime(2026, 12, 12),
+    date: DateTime(2026, 12, 12),
   );
   await store.addPayment(
     name: 'Train',
     amountCents: 800,
-    paidOn: DateTime(2026, 12, 13),
+    date: DateTime(2026, 12, 13),
   );
 }
 
@@ -1322,6 +1651,26 @@ class _Flow {
     await tap('Une seule fois');
   }
 
+  Future<void> addPreorder(
+    String name,
+    String amount, {
+    required String day,
+    String? monthTooltip,
+  }) async {
+    await tap('Ajouter une dépense');
+    await tap('Paiement');
+    await enter(name);
+    await tap('Précommande');
+    await tap('Suivant');
+    await enter(amount);
+    await tap('Suivant');
+    await tap('Une seule fois');
+    await tap('Choisir une date');
+    await chooseDate(day: day, monthTooltip: monthTooltip);
+    await tap('Suivant');
+    await save();
+  }
+
   Future<void> chooseDate({String? monthTooltip, required String day}) async {
     final dialog = find.byType(DatePickerDialog);
     if (monthTooltip != null) {
@@ -1383,15 +1732,20 @@ class _Flow {
     expect(find.text('Ajouter une dépense').hitTestable(), findsOneWidget);
   }
 
-  void expectDetail(String name, String amount, String date) {
+  void expectDetail(
+    String name,
+    String amount,
+    String date, {
+    bool preorder = false,
+  }) {
     for (final label in [
       'Retour',
-      'Paiement',
+      preorder ? 'Précommande' : 'Paiement',
       name,
       amount,
       'Récurrence',
       'Ponctuelle',
-      'Date du paiement',
+      preorder ? 'Date de sortie' : 'Date du paiement',
       date,
       'Modifier',
       _deleteLabel,

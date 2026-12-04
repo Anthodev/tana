@@ -32,6 +32,9 @@ class _EditPaymentPageState extends State<EditPaymentPage> {
   bool _saving = false;
   bool _saveFailed = false;
 
+  String get _typeLabel =>
+      widget.payment.isPreorder ? kPreorderTypeLabel : kPaymentTypeLabel;
+
   @override
   void initState() {
     super.initState();
@@ -40,7 +43,7 @@ class _EditPaymentPageState extends State<EditPaymentPage> {
     final centimes = (cents % 100).toString().padLeft(2, '0');
     _nameInput = TextEditingController(text: payment.name);
     _amountInput = TextEditingController(text: '${cents ~/ 100},$centimes');
-    _date = payment.paidOn;
+    _date = payment.date;
   }
 
   @override
@@ -80,10 +83,10 @@ class _EditPaymentPageState extends State<EditPaymentPage> {
     final Payment updated;
     try {
       updated = await widget.store.updatePayment(
-        id: widget.payment.id,
+        payment: widget.payment,
         name: name,
         amountCents: amountCents,
-        paidOn: _date,
+        date: _date,
       );
     } catch (_) {
       if (mounted) {
@@ -112,10 +115,7 @@ class _EditPaymentPageState extends State<EditPaymentPage> {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const PaymentHeading(
-          eyebrow: kPaymentTypeLabel,
-          title: 'Modifier la fiche',
-        ),
+        PaymentHeading(eyebrow: _typeLabel, title: 'Modifier la fiche'),
         const SizedBox(height: 17),
         ExcludeFocus(
           excluding: _saving,
@@ -155,13 +155,15 @@ class _EditPaymentPageState extends State<EditPaymentPage> {
         const SizedBox(height: 12),
         PaymentProperties(
           rows: [
-            const PaymentProperty(label: 'Type', value: kPaymentTypeLabel),
+            PaymentProperty(label: 'Type', value: _typeLabel),
             const PaymentProperty(
               label: paymentRecurrenceLabel,
               value: kOneOffRecurrenceSummaryLabel,
             ),
             PaymentProperty(
-              label: paymentDateLabel,
+              label: widget.payment.isPreorder
+                  ? preorderReleaseDateLabel
+                  : paymentDateLabel,
               value: formatPaymentLongDate(_date),
               onPressed: _pickDate,
               enabled: !_saving,
