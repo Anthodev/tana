@@ -1,13 +1,15 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
-import 'dart:ui' show SemanticsAction, Tristate;
+import 'dart:ui' show CheckedState, SemanticsAction, SemanticsRole, Tristate;
 
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:tana/halo/halo.dart';
+import 'package:tana/main.dart';
 import 'package:tana/payments/payment.dart';
 import 'package:tana/payments/payment_format.dart';
 import 'package:tana/payments/payment_store.dart';
@@ -119,12 +121,18 @@ void main() {
           now: now,
           onAddPayment: onAddPayment ?? (_) async => null,
           onOpenExpense: onOpenExpense ?? (_, _, _) async {},
-          onOpenSettings: (include, commit) => Navigator.of(context).push<void>(
-            MaterialPageRoute<void>(
-              builder: (_) =>
-                  SettingsPage(includePreorders: include, onCommit: commit),
-            ),
-          ),
+          onThemeLoaded: (_) {},
+          onOpenSettings: (openedStore, include, commit) =>
+              Navigator.of(context).push<void>(
+                MaterialPageRoute<void>(
+                  builder: (_) => SettingsPage(
+                    includePreorders: include,
+                    themeMode: AlwaysStoppedAnimation<ThemeMode>(themeMode),
+                    onCommit: commit,
+                    onThemeCommit: openedStore.setThemeMode,
+                  ),
+                ),
+              ),
         ),
       ),
     );
@@ -827,6 +835,8 @@ void main() {
     await tester.tap(settings);
     await tester.pumpAndSettle();
     expectPreference(tester, included: true);
+    await tester.ensureVisible(preference());
+    await tester.pumpAndSettle();
     expect(tester.getSize(preference()).height, greaterThanOrEqualTo(44));
     expect(
       tester
@@ -846,7 +856,11 @@ void main() {
     preferences.write = write;
     await tester.sendKeyEvent(LogicalKeyboardKey.space);
     await tester.binding.handlePopRoute();
+    await tester.ensureVisible(find.text('Retour'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Retour'));
+    await tester.ensureVisible(preference());
+    await tester.pumpAndSettle();
     await tester.tap(preference());
     await tester.pumpAndSettle();
     expect(preferences.writes, 1);
@@ -885,6 +899,8 @@ void main() {
     await tester.pumpAndSettle();
     expectPreference(tester, included: false);
 
+    await tester.ensureVisible(find.text('Retour'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Retour'));
     await tester.pumpAndSettle();
     expect(FocusManager.instance.primaryFocus?.debugLabel, 'home-settings');
@@ -1389,6 +1405,202 @@ void main() {
           (openedExpense! as RecurringOccurrence).charge.kind,
           RecurringKind.subscription,
         );
+
+        await disposeApp(tester);
+        semantics.dispose();
+      });
+    }
+  }
+
+  Finder themeRadio(ThemeMode mode) => find.byWidgetPredicate(
+    (widget) => widget is RawRadio<ThemeMode> && widget.value == mode,
+  );
+
+  String themeLabel(ThemeMode mode) => switch (mode) {
+    ThemeMode.system => 'Système',
+    ThemeMode.light => 'Clair',
+    ThemeMode.dark => 'Sombre',
+  };
+
+  CheckedState checkedTheme(WidgetTester tester, ThemeMode mode) => tester
+      .getSemantics(find.bySemanticsLabel(themeLabel(mode)))
+      .getSemanticsData()
+      .flagsCollection
+      .isChecked;
+
+  bool themeSaveSettled(WidgetTester tester, ThemeMode mode) {
+    final radio = find.bySemanticsLabel(themeLabel(mode));
+    if (radio.evaluate().isEmpty) return false;
+    final data = tester.getSemantics(radio).getSemanticsData();
+    return data.hasAction(SemanticsAction.tap) &&
+        data.flagsCollection.isChecked == CheckedState.isTrue;
+  }
+
+  Future<void> waitForThemeSave(WidgetTester tester, ThemeMode mode) async {
+    for (var attempt = 0; attempt < 100; attempt++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 1)),
+      );
+      await tester.pump(const Duration(milliseconds: 5));
+      if (themeSaveSettled(tester, mode)) return;
+    }
+    fail('the $mode theme write did not settle');
+  }
+
+  for (final size in const <Size>[Size(390, 844), Size(320, 640)]) {
+    for (final mode in const <ThemeMode>[ThemeMode.light, ThemeMode.dark]) {
+      testWidgets('theme selector is reachable and operable at '
+          '${size.width.toInt()}x${size.height.toInt()} in ${mode.name}', (
+        tester,
+      ) async {
+        setSurface(tester, size);
+        final semantics = tester.ensureSemantics();
+        await openTestStore(tester);
+        await tester.runAsync(() async {
+          await store!.setThemeMode(mode);
+          await store!.addPayment(
+            name: 'Café',
+            amountCents: 1250,
+            date: DateTime(2026, 12, 12),
+          );
+        });
+        tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        tester.platformDispatcher.platformBrightnessTestValue =
+            mode == ThemeMode.dark ? Brightness.light : Brightness.dark;
+        addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
+
+        await tester.pumpWidget(
+          MainApp(
+            openStore: () async => store!,
+            now: () => DateTime(2026, 12, 12),
+          ),
+        );
+        await pumpUntilIdle(tester);
+        final expected = mode == ThemeMode.dark
+            ? HaloColors.dark
+            : HaloColors.light;
+        expect(
+          tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
+          expected.paper,
+        );
+
+        await tester.tap(find.text('Réglages'));
+        await tester.pumpAndSettle();
+        expect(find.byType(SettingsPage), findsOneWidget);
+        expect(
+          tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
+          expected.paper,
+        );
+        expect(tester.takeException(), isNull);
+
+        expect(find.bySemanticsLabel('Thème'), findsOneWidget);
+        expect(
+          tester
+              .getSemantics(find.bySemanticsLabel('Thème'))
+              .getSemanticsData()
+              .role,
+          SemanticsRole.radioGroup,
+        );
+        expect(
+          find.byWidgetPredicate((widget) => widget is RawRadio<ThemeMode>),
+          findsNWidgets(3),
+        );
+        final checked = <ThemeMode>[];
+        for (final choice in ThemeMode.values) {
+          expect(find.text(themeLabel(choice)), findsOneWidget);
+          expect(themeRadio(choice), findsOneWidget);
+          await tester.ensureVisible(themeRadio(choice));
+          expect(themeRadio(choice).hitTestable(), findsOneWidget);
+          expect(
+            tester.getSize(themeRadio(choice)).width,
+            greaterThanOrEqualTo(44),
+          );
+          expect(
+            tester.getSize(themeRadio(choice)).height,
+            greaterThanOrEqualTo(44),
+          );
+          expect(
+            tester
+                .renderObject<RenderParagraph>(find.text(themeLabel(choice)))
+                .didExceedMaxLines,
+            isFalse,
+          );
+          if (checkedTheme(tester, choice) == CheckedState.isTrue) {
+            checked.add(choice);
+          }
+        }
+        expect(checked, <ThemeMode>[mode]);
+        expect(tester.takeException(), isNull);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<RawRadio<ThemeMode>>(themeRadio(mode))
+              .focusNode
+              .hasPrimaryFocus,
+          isTrue,
+        );
+        final ring = tester
+            .widgetList<Container>(
+              find.descendant(
+                of: themeRadio(mode),
+                matching: find.byType(Container),
+              ),
+            )
+            .where((container) {
+              final decoration = container.foregroundDecoration;
+              return decoration is BoxDecoration &&
+                  decoration.border is Border &&
+                  (decoration.border! as Border).top.width == 3;
+            })
+            .toList();
+        expect(ring, hasLength(1));
+        expect(
+          ((ring.single.foregroundDecoration! as BoxDecoration).border!
+                  as Border)
+              .top
+              .color,
+          HaloColors.of(tester.element(themeRadio(mode))).focus,
+        );
+
+        final next =
+            ThemeMode.values[(ThemeMode.values.indexOf(mode) + 1) %
+                ThemeMode.values.length];
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        await waitForThemeSave(tester, next);
+        expect(
+          tester
+              .widget<RawRadio<ThemeMode>>(themeRadio(next))
+              .focusNode
+              .hasPrimaryFocus,
+          isTrue,
+        );
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+        expect(
+          Focus.of(tester.element(find.text(preferenceLabel))).hasPrimaryFocus,
+          isTrue,
+        );
+
+        await tester.ensureVisible(find.text('Retour'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Retour'));
+        await tester.pumpAndSettle();
+        expect(find.byType(SettingsPage), findsNothing);
+        expect(FocusManager.instance.primaryFocus?.debugLabel, 'home-settings');
+
+        await tester.tap(find.text('Réglages'));
+        await tester.pumpAndSettle();
+        expect(find.byType(SettingsPage), findsOneWidget);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.byType(SettingsPage), findsNothing);
+        expect(FocusManager.instance.primaryFocus?.debugLabel, 'home-settings');
+        expect(tester.takeException(), isNull);
 
         await disposeApp(tester);
         semantics.dispose();

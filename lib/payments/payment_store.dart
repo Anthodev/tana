@@ -1,3 +1,4 @@
+import 'package:material_ui/material_ui.dart' show ThemeMode;
 import 'package:sqflite/sqflite.dart';
 
 import 'payment.dart';
@@ -9,7 +10,8 @@ class PaymentStore {
   static const String _table = 'payments';
   static const String _recurringTable = 'recurring_charges';
   static const String _preferencesTable = 'ledger_preferences';
-  static const int _schemaVersion = 3;
+  static const String _appearanceTable = 'appearance_preferences';
+  static const int _schemaVersion = 4;
 
   final Database _database;
 
@@ -36,6 +38,7 @@ CREATE TABLE payments(
           );
           await _createRecurringCharges(database);
           await _createLedgerPreferences(database);
+          await _createAppearancePreferences(database);
         },
         onUpgrade: (database, oldVersion, newVersion) async {
           if (oldVersion < 2) await _createRecurringCharges(database);
@@ -46,6 +49,7 @@ CREATE TABLE payments(
             );
             await _createLedgerPreferences(database);
           }
+          if (oldVersion < 4) await _createAppearancePreferences(database);
         },
       ),
     );
@@ -74,6 +78,15 @@ CREATE TABLE recurring_charges(
 CREATE TABLE ledger_preferences(
   id INTEGER PRIMARY KEY CHECK(id = 1),
   include_preorders INTEGER NOT NULL CHECK(include_preorders IN (0, 1))
+)
+''');
+  }
+
+  static Future<void> _createAppearancePreferences(Database database) async {
+    await database.execute('''
+CREATE TABLE appearance_preferences(
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  theme_mode TEXT NOT NULL CHECK(theme_mode IN ('system', 'light', 'dark'))
 )
 ''');
   }
@@ -173,6 +186,24 @@ CREATE TABLE ledger_preferences(
     await _database.insert(_preferencesTable, <String, Object?>{
       'id': 1,
       'include_preorders': include ? 1 : 0,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<ThemeMode> readThemeMode() async {
+    final rows = await _database.query(
+      _appearanceTable,
+      columns: const <String>['theme_mode'],
+      where: 'id = ?',
+      whereArgs: <Object?>[1],
+    );
+    if (rows.isEmpty) return ThemeMode.system;
+    return ThemeMode.values.byName(rows.single['theme_mode'] as String);
+  }
+
+  Future<void> setThemeMode(ThemeMode mode) async {
+    await _database.insert(_appearanceTable, <String, Object?>{
+      'id': 1,
+      'theme_mode': mode.name,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
