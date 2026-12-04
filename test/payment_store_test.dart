@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart' show ThemeMode;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:tana/payments/expense_source.dart';
 import 'package:tana/payments/payment.dart';
 import 'package:tana/payments/payment_store.dart';
 import 'package:tana/payments/recurrence.dart';
@@ -29,6 +30,222 @@ void main() {
     store = null;
     await tempDirectory.delete(recursive: true);
   });
+
+  test('creates, lists, rejects, and deletes custom sources', () async {
+    final fnac = await store!.createSource('  Fnac  ');
+    expect(fnac.id, greaterThan(3));
+    expect(fnac.name, 'Fnac');
+    expect(fnac.isBuiltIn, isFalse);
+    expect(
+      BuiltInExpenseSource.values.map((builtIn) => builtIn.source.id),
+      <int>[1, 2, 3],
+    );
+    expect(
+      BuiltInExpenseSource.values.map((builtIn) => builtIn.source.name),
+      <String>['Netflix', 'Spotify', 'YouTube Premium'],
+    );
+
+    var sources = await store!.listCustomSources();
+    expect(sources.map((source) => source.name), <String>['Fnac']);
+    expect(sources.single.id, fnac.id);
+    expect(sources.single.isBuiltIn, isFalse);
+
+    Future<void> expectProblem(String name, SourceNameProblem problem) async {
+      await expectLater(
+        store!.createSource(name),
+        throwsA(
+          isA<SourceNameException>().having(
+            (error) => error.problem,
+            'problem',
+            problem,
+          ),
+        ),
+      );
+    }
+
+    await expectProblem('   ', SourceNameProblem.blank);
+    await expectProblem('fNaC', SourceNameProblem.duplicate);
+    await expectProblem('netflix', SourceNameProblem.duplicate);
+    await expectProblem('YouTube Premium', SourceNameProblem.duplicate);
+    expect(await store!.listCustomSources(), hasLength(1));
+
+    expect(await store!.deleteCustomSource(1), isFalse);
+    expect(await store!.deleteCustomSource(2), isFalse);
+    expect(await store!.deleteCustomSource(3), isFalse);
+    expect(await store!.deleteCustomSource(999), isFalse);
+    expect(await store!.listCustomSources(), hasLength(1));
+
+    await store!.close();
+    store = await PaymentStore.open(
+      factory: databaseFactoryFfi,
+      path: databasePath,
+    );
+
+    sources = await store!.listCustomSources();
+    expect(sources.single.id, fnac.id);
+    expect(sources.single.name, 'Fnac');
+
+    expect(await store!.deleteCustomSource(fnac.id), isTrue);
+    expect(await store!.listCustomSources(), isEmpty);
+    expect(await store!.deleteCustomSource(fnac.id), isFalse);
+
+    await store!.close();
+    store = await PaymentStore.open(
+      factory: databaseFactoryFfi,
+      path: databasePath,
+    );
+    expect(await store!.listCustomSources(), isEmpty);
+  });
+
+  test(
+    'keeps source snapshots through catalog deletion and totals intact',
+    () async {
+      final fnac = await store!.createSource('Fnac');
+      final casque = await store!.addPayment(
+        name: 'Casque',
+        amountCents: 1250,
+        date: DateTime.utc(2026, 12, 4),
+        source: fnac,
+      );
+      final subscription = await store!.addRecurringCharge(
+        kind: RecurringKind.subscription,
+        name: 'Fnac',
+        amountCents: 500,
+        cadence: RecurrenceCadence.monthly,
+        firstChargeOn: DateTime.utc(2026, 12, 1),
+        source: fnac,
+      );
+      final recurring = await store!.addRecurringCharge(
+        kind: RecurringKind.payment,
+        name: 'Fnac',
+        amountCents: 300,
+        cadence: RecurrenceCadence.monthly,
+        firstChargeOn: DateTime.utc(2026, 12, 2),
+        source: fnac,
+      );
+      final preorder = await store!.addPayment(
+        name: 'Fnac',
+        amountCents: 2000,
+        date: DateTime.utc(2026, 12, 20),
+        isPreorder: true,
+        source: fnac,
+      );
+
+      expect(casque.sourceId, fnac.id);
+      expect(casque.sourceName, 'Fnac');
+      expect(subscription.sourceId, fnac.id);
+      expect(subscription.sourceName, 'Fnac');
+      expect(recurring.sourceId, fnac.id);
+      expect(recurring.sourceName, 'Fnac');
+      expect(preorder.sourceId, fnac.id);
+      expect(preorder.sourceName, 'Fnac');
+
+      await store!.close();
+      store = await PaymentStore.open(
+        factory: databaseFactoryFfi,
+        path: databasePath,
+      );
+
+      final linked = await store!.readMonth(DateTime.utc(2026, 12));
+      expect(linked.totalCents(includePreorders: false), BigInt.from(2050));
+      expect(linked.totalCents(includePreorders: true), BigInt.from(4050));
+      expect(linked.expenses.map((expense) => expense.amountCents), <int>[
+        500,
+        300,
+        1250,
+      ]);
+      expect(linked.expenses.whereType<Payment>().single.id, casque.id);
+      expect(
+        linked.expenses.whereType<RecurringOccurrence>().map(
+          (occurrence) => occurrence.charge.id,
+        ),
+        <int>[subscription.id, recurring.id],
+      );
+      for (final expense in linked.expenses) {
+        if (expense is Payment) {
+          expect(expense.sourceId, fnac.id);
+          expect(expense.sourceName, 'Fnac');
+        } else if (expense is RecurringOccurrence) {
+          expect(expense.charge.sourceId, fnac.id);
+          expect(expense.charge.sourceName, 'Fnac');
+        }
+      }
+      expect(linked.preorders.single.id, preorder.id);
+      expect(linked.preorders.single.amountCents, 2000);
+      expect(linked.preorders.single.sourceId, fnac.id);
+      expect(linked.preorders.single.sourceName, 'Fnac');
+
+      expect(await store!.deleteCustomSource(fnac.id), isTrue);
+      await store!.close();
+      store = await PaymentStore.open(
+        factory: databaseFactoryFfi,
+        path: databasePath,
+      );
+
+      final december = await store!.readMonth(DateTime.utc(2026, 12));
+      expect(december.totalCents(includePreorders: false), BigInt.from(2050));
+      expect(december.totalCents(includePreorders: true), BigInt.from(4050));
+      expect(december.expenses.map((expense) => expense.name), <String>[
+        'Fnac',
+        'Fnac',
+        'Casque',
+      ]);
+      expect(december.expenses.map((expense) => expense.amountCents), <int>[
+        500,
+        300,
+        1250,
+      ]);
+      expect(december.preorders.single.id, preorder.id);
+      expect(december.preorders.single.amountCents, 2000);
+
+      final casqueRow = december.expenses.whereType<Payment>().single;
+      expect(casqueRow.sourceId, isNull);
+      expect(casqueRow.sourceName, 'Fnac');
+      final recurringRows = december.expenses
+          .whereType<RecurringOccurrence>()
+          .toList();
+      expect(recurringRows, hasLength(2));
+      for (final occurrence in recurringRows) {
+        expect(occurrence.charge.sourceId, isNull);
+        expect(occurrence.charge.sourceName, 'Fnac');
+      }
+      expect(december.preorders.single.sourceId, isNull);
+      expect(december.preorders.single.sourceName, 'Fnac');
+
+      final updated = await store!.updatePayment(
+        payment: casque,
+        name: 'Casque audio',
+        amountCents: 1250,
+        date: DateTime.utc(2026, 12, 4),
+      );
+      expect(updated.id, casque.id);
+      expect(updated.sourceId, isNull);
+      expect(updated.sourceName, 'Fnac');
+      expect(updated.isPreorder, isFalse);
+
+      final recreated = await store!.createSource('fnac');
+      expect(recreated.id, isNot(fnac.id));
+      expect(recreated.name, 'fnac');
+
+      final relinked = await store!.readMonth(DateTime.utc(2026, 12));
+      expect(relinked.totalCents(includePreorders: false), BigInt.from(2050));
+      expect(relinked.totalCents(includePreorders: true), BigInt.from(4050));
+      expect(relinked.expenses.map((expense) => expense.amountCents), <int>[
+        500,
+        300,
+        1250,
+      ]);
+      expect(relinked.preorders.single.amountCents, 2000);
+      expect(relinked.expenses.whereType<Payment>().single.sourceId, isNull);
+      expect(
+        relinked.expenses.whereType<RecurringOccurrence>().every(
+          (occurrence) => occurrence.charge.sourceId == null,
+        ),
+        isTrue,
+      );
+      expect(relinked.preorders.single.sourceId, isNull);
+    },
+  );
 
   test('a fresh month is empty and totals zero', () async {
     final december = await store!.readMonth(DateTime.utc(2026, 12));
@@ -771,6 +988,89 @@ void main() {
       expect(reopened.totalCents(includePreorders: true), BigInt.from(1050));
     },
   );
+
+  test('upgrades a populated v4 ledger into a source-aware one', () async {
+    final legacyPath = '${tempDirectory.path}/legacy_v4.db';
+    await _createLegacyDatabase(
+      path: legacyPath,
+      schemaVersion: 4,
+      includePreorders: false,
+      themeMode: ThemeMode.dark,
+      payments: <Map<String, Object?>>[
+        <String, Object?>{
+          'id': 1,
+          'name': 'Netflix',
+          'amount_cents': 1000,
+          'paid_on': '2026-12-05',
+        },
+        <String, Object?>{
+          'id': 2,
+          'name': 'Netflix',
+          'amount_cents': 2000,
+          'paid_on': '2026-12-20',
+          'is_preorder': 1,
+        },
+      ],
+      recurring: <Map<String, Object?>>[
+        <String, Object?>{
+          'id': 1,
+          'kind': 'subscription',
+          'name': 'Netflix',
+          'amount_cents': 500,
+          'cadence': 'monthly',
+          'first_charge_on': '2026-11-05',
+        },
+      ],
+    );
+
+    await store!.close();
+    store = null;
+    Future<PaymentStore> openLegacy() =>
+        PaymentStore.open(factory: databaseFactoryFfi, path: legacyPath);
+    store = await openLegacy();
+
+    expect(await store!.readThemeMode(), ThemeMode.dark);
+    expect(await store!.readIncludePreorders(), isFalse);
+    expect(await store!.listCustomSources(), isEmpty);
+
+    Future<void> expectUnassociatedLedger() async {
+      final december = await store!.readMonth(DateTime.utc(2026, 12));
+      expect(december.expenses, hasLength(2));
+      expect(december.expenses.map((expense) => expense.name), <String>[
+        'Netflix',
+        'Netflix',
+      ]);
+      expect(december.totalCents(includePreorders: false), BigInt.from(1500));
+      expect(december.totalCents(includePreorders: true), BigInt.from(3500));
+      expect(december.preorders.single.id, 2);
+      expect(december.preorders.single.sourceId, isNull);
+      expect(december.preorders.single.sourceName, isNull);
+      for (final expense in december.expenses) {
+        if (expense is Payment) {
+          expect(expense.sourceId, isNull);
+          expect(expense.sourceName, isNull);
+        } else if (expense is RecurringOccurrence) {
+          expect(expense.charge.sourceId, isNull);
+          expect(expense.charge.sourceName, isNull);
+        }
+      }
+    }
+
+    await expectUnassociatedLedger();
+
+    final created = await store!.createSource('Fnac');
+    expect(created.id, greaterThan(3));
+    expect((await store!.listCustomSources()).single.id, created.id);
+
+    await store!.close();
+    store = null;
+    store = await openLegacy();
+
+    expect(await store!.readThemeMode(), ThemeMode.dark);
+    expect(await store!.readIncludePreorders(), isFalse);
+    expect((await store!.listCustomSources()).single.id, created.id);
+    await expectUnassociatedLedger();
+  });
 }
 
 Future<void> _createLegacyDatabase({
@@ -779,6 +1079,7 @@ Future<void> _createLegacyDatabase({
   required List<Map<String, Object?>> payments,
   List<Map<String, Object?>> recurring = const <Map<String, Object?>>[],
   bool? includePreorders,
+  ThemeMode? themeMode,
 }) async {
   final database = await databaseFactoryFfi.openDatabase(
     path,
@@ -822,6 +1123,13 @@ CREATE TABLE ledger_preferences(
   include_preorders INTEGER NOT NULL CHECK(include_preorders IN (0, 1))
 )
 ''');
+        if (schemaVersion < 4) return;
+        await database.execute('''
+CREATE TABLE appearance_preferences(
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  theme_mode TEXT NOT NULL CHECK(theme_mode IN ('system', 'light', 'dark'))
+)
+''');
       },
     ),
   );
@@ -836,6 +1144,12 @@ CREATE TABLE ledger_preferences(
       await database.insert('ledger_preferences', <String, Object?>{
         'id': 1,
         'include_preorders': includePreorders ? 1 : 0,
+      });
+    }
+    if (themeMode != null) {
+      await database.insert('appearance_preferences', <String, Object?>{
+        'id': 1,
+        'theme_mode': themeMode.name,
       });
     }
   } finally {

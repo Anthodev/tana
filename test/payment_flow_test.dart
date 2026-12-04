@@ -274,6 +274,12 @@ void main() {
     expect(preorder.hitTestable(), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.pumpAndSettle();
+    expect(
+      Focus.of(tester.element(find.text('Choisir une source'))).hasPrimaryFocus,
+      isTrue,
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pumpAndSettle();
     expect(Focus.of(tester.element(preorder)).hasPrimaryFocus, isTrue);
     await tester.sendKeyEvent(LogicalKeyboardKey.space);
     await tester.pumpAndSettle();
@@ -946,6 +952,349 @@ void main() {
     expect(find.text('Café'), findsNothing);
     expect(find.text('8,00\u00a0€'), findsNWidgets(2));
   }, seed: _seedDecemberPayments);
+
+  _flowTest(
+    'changes payment sources without overwriting a manual title',
+    (app) async {
+      final tester = app.tester;
+      const chooseSource = 'Choisir une source';
+
+      bool launcherFocused(String label) => tester
+          .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, label))
+          .focusNode!
+          .hasPrimaryFocus;
+
+      await app.tap('Ajouter une dépense');
+      await app.tap('Paiement');
+      expect(app.input.focusNode.hasPrimaryFocus, isTrue);
+      await app.tap(chooseSource);
+      expect(
+        Focus.of(tester.element(find.text(chooseSource))).hasPrimaryFocus,
+        isTrue,
+      );
+      expect(find.text('Autre'), findsNothing);
+      for (final label in ['Netflix', 'Spotify', 'YouTube Premium']) {
+        expect(find.text(label), findsOneWidget);
+      }
+      await app.tap('Retour');
+      expect(app.input.controller.text, isEmpty);
+      expect(launcherFocused(chooseSource), isTrue);
+
+      await app.tap('Suivant');
+      expect(find.text(kInvalidPaymentNameMessage), findsOneWidget);
+      await app.tap(chooseSource);
+      await app.waitFor(find.text('Fnac'));
+      await app.tap('Fnac');
+      expect(app.input.controller.text, 'Fnac');
+      expect(find.text(kInvalidPaymentNameMessage), findsNothing);
+      expect(launcherFocused('Source : Fnac'), isTrue);
+
+      await app.tap('Source : Fnac');
+      final selectSpotify = tester
+          .widget<OutlinedButton>(
+            find.widgetWithText(OutlinedButton, 'Spotify'),
+          )
+          .onPressed!;
+      selectSpotify();
+      selectSpotify();
+      await tester.pumpAndSettle();
+      expect(app.input.controller.text, 'Spotify');
+      await app.tap('Retirer la source');
+      expect(app.input.controller.text, 'Spotify');
+      expect(launcherFocused(chooseSource), isTrue);
+
+      await app.enter('Casque');
+      await app.tap(chooseSource);
+      final staleSelection = tester
+          .widget<OutlinedButton>(
+            find.widgetWithText(OutlinedButton, 'Netflix'),
+          )
+          .onPressed!;
+      expect(await tester.binding.handlePopRoute(), isTrue);
+      staleSelection();
+      await tester.pumpAndSettle();
+      expect(app.input.controller.text, 'Casque');
+      expect(launcherFocused(chooseSource), isTrue);
+      await app.tap(chooseSource);
+      await app.tap('Netflix');
+      expect(app.input.controller.text, 'Casque');
+      await app.tap('Source : Netflix');
+      await app.waitFor(find.text('Fnac'));
+      await app.tap('Fnac');
+      expect(app.input.controller.text, 'Casque');
+
+      await app.tap('Suivant');
+      await app.enter('24,99');
+      await app.tap('Suivant');
+      await app.tap('Une seule fois');
+      expect(find.text('Source'), findsOneWidget);
+      expect(find.text('Fnac'), findsOneWidget);
+      await app.save();
+      await app.waitFor(find.text('Casque'));
+      await app.tap('Casque');
+      expect(find.text('Source'), findsOneWidget);
+      expect(find.text('Fnac'), findsOneWidget);
+      await app.tap('Modifier');
+      await tester.enterText(app.editName, 'Écouteurs');
+      await app.saveEdit();
+      expect(find.text('Écouteurs'), findsOneWidget);
+      expect(find.text('Source'), findsOneWidget);
+      expect(find.text('Fnac'), findsOneWidget);
+    },
+    seed: (store) async {
+      await store.createSource('Fnac');
+    },
+  );
+
+  _flowTest(
+    'uses a custom subscription source directly and preserves its draft on reselection',
+    (app) async {
+      await app.tap('Ajouter une dépense');
+      await app.tap('Abonnement');
+      await app.waitFor(find.text('Fnac'));
+      await app.tap('Fnac');
+      expect(find.text('Étape 03 · Montant'), findsOneWidget);
+      await app.enter('4,99');
+      await app.tap('Retour');
+      await app.waitFor(find.text('Fnac'));
+      await app.tap('Fnac');
+      expect(app.input.controller.text, '4,99');
+      await app.tap('Suivant');
+      await app.tap('Tous les mois');
+      await app.tap('Suivant');
+      expect(find.text('Source'), findsNothing);
+      await app.save();
+      await app.waitFor(find.text('Fnac'));
+      await app.tap('Fnac');
+      expect(find.text('Source'), findsNothing);
+      expect(find.text('4,99\u00a0€'), findsOneWidget);
+    },
+    seed: (store) async {
+      await store.createSource('Fnac');
+    },
+  );
+
+  _flowTest('manages sources from Settings and keeps labels after deletion', (
+    app,
+  ) async {
+    final tester = app.tester;
+    const sourcesRow = 'Sources';
+    const createSource = 'Créer une source';
+    const createError = 'Impossible de créer la source.';
+    const deleteTitle = 'Supprimer cette source ?';
+
+    Finder dialogText(String label) => find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.text(label),
+    );
+    Finder sourcesButton() => find.widgetWithText(OutlinedButton, sourcesRow);
+    bool sourcesFocused() => tester
+        .widget<OutlinedButton>(sourcesButton())
+        .focusNode!
+        .hasPrimaryFocus;
+    bool launcherFocused(String label) =>
+        Focus.of(tester.element(find.text(label))).hasPrimaryFocus;
+    void expectLive(String text) => expect(
+      tester.getSemantics(find.text(text)).flagsCollection.isLiveRegion,
+      isTrue,
+    );
+
+    await app.tap('Réglages');
+    await app.tap(sourcesRow);
+    await app.waitFor(find.text('Aucune source personnalisée.'));
+    await tester.pumpAndSettle();
+    expect(launcherFocused(sourcesRow), isTrue);
+    for (final label in ['Netflix', 'Spotify', 'YouTube Premium']) {
+      expect(find.text(label), findsOneWidget);
+    }
+    expect(find.text(_deleteLabel), findsNothing);
+
+    await app.tap(createSource);
+    expect(app.input.focusNode.hasPrimaryFocus, isTrue);
+    await app.tap('Créer');
+    await app.waitFor(find.text('Indiquez un nom.'));
+    await app.enter('  Fnac  ');
+    await app.tap('Créer');
+    await app.waitFor(find.text('Source créée.'));
+    await tester.pumpAndSettle();
+    await app.waitFor(find.text('Fnac'));
+    expectLive('Source créée.');
+    expect(launcherFocused(createSource), isTrue);
+
+    await app.tap(createSource);
+    await app.enter('fNaC');
+    await app.tap('Créer');
+    await app.waitFor(find.text('Ce nom de source existe déjà.'));
+    await app.tap('Annuler');
+    expect(find.byType(AlertDialog), findsNothing);
+
+    await app.execute('''
+      CREATE TRIGGER reject_test_source BEFORE INSERT ON expense_sources
+      WHEN NEW.name = 'Cassé'
+      BEGIN SELECT RAISE(ABORT, 'test rejection'); END
+    ''');
+    await app.tap(createSource);
+    await app.enter('Cassé');
+    await app.tap('Créer');
+    await app.waitFor(find.text(createError));
+    expect(app.input.controller.text, 'Cassé');
+    expect(dialogText(createSource), findsOneWidget);
+    expectLive(createError);
+    await app.tap('Annuler');
+    expect(find.byType(AlertDialog), findsNothing);
+    final afterFailure = (await tester.runAsync(
+      () => app.store.listCustomSources(),
+    ))!;
+    expect(afterFailure.map((source) => source.name), ['Fnac']);
+
+    await app.tap('Retour');
+    expect(sourcesFocused(), isTrue);
+    await app.tap('Retour');
+    await app.waitFor(find.text('Décembre 2026'));
+
+    await app.tap('Ajouter une dépense');
+    await app.tap('Paiement');
+    await app.tap('Choisir une source');
+    await app.waitFor(find.text('Fnac'));
+    for (final label in ['Netflix', 'Spotify', 'YouTube Premium']) {
+      expect(find.text(label), findsOneWidget);
+    }
+    expect(find.text('Autre'), findsNothing);
+    await app.tap('Retour');
+    expect(app.input.controller.text, isEmpty);
+    expect(launcherFocused('Choisir une source'), isTrue);
+
+    await app.tap('Choisir une source');
+    await app.waitFor(find.text('Fnac'));
+    await app.tap('Fnac');
+    expect(app.input.controller.text, 'Fnac');
+    expect(launcherFocused('Source : Fnac'), isTrue);
+
+    await app.tap('Retirer la source');
+    expect(app.input.controller.text, 'Fnac');
+    expect(launcherFocused('Choisir une source'), isTrue);
+
+    await app.tap('Choisir une source');
+    await app.waitFor(find.text('Fnac'));
+    await app.tap('Fnac');
+    await app.enter('Casque');
+
+    await app.tap('Source : Fnac');
+    await app.waitFor(find.text('Netflix'));
+    await app.tap('Netflix');
+    expect(app.input.controller.text, 'Casque');
+    await app.tap('Source : Netflix');
+    await app.waitFor(find.text('Fnac'));
+    await app.tap('Fnac');
+    expect(app.input.controller.text, 'Casque');
+
+    await app.tap('Suivant');
+    await app.enter('24,99');
+    await app.tap('Suivant');
+    await app.tap('Une seule fois');
+    expect(find.text('Source'), findsOneWidget);
+    expect(find.text('Fnac'), findsOneWidget);
+    await app.save();
+    await app.waitFor(find.text('Casque'));
+    await tester.pumpAndSettle();
+    app.expectFold('24,99\u00a0€');
+
+    await app.tap('Casque');
+    expect(find.text('Source'), findsOneWidget);
+    expect(find.text('Fnac'), findsOneWidget);
+    await app.systemBack();
+
+    await app.relaunch();
+    await app.waitFor(find.text('Casque'));
+    await app.tap('Ajouter une dépense');
+    await app.tap('Abonnement');
+    await app.waitFor(find.text('Fnac'));
+    for (final label in ['Autre', 'Netflix', 'Spotify', 'YouTube Premium']) {
+      expect(find.text(label), findsOneWidget);
+    }
+    await app.tap('Fnac');
+    expect(find.text('Étape 03 · Montant'), findsOneWidget);
+    await app.enter('4,99');
+    await app.tap('Suivant');
+    await app.tap('Tous les mois');
+    await app.tap('Suivant');
+    expect(find.text('Étape 06 · Récapitulatif'), findsOneWidget);
+    expect(find.text('Source'), findsNothing);
+    await app.save();
+    await app.waitFor(find.text('Fnac'));
+    await tester.pumpAndSettle();
+    app.expectFold('29,98\u00a0€');
+    await app.tap('Fnac');
+    expect(find.text('Source'), findsNothing);
+    await app.systemBack();
+
+    await app.tap('Réglages');
+    await app.tap(sourcesRow);
+    await app.waitFor(find.text('Fnac'));
+    await app.tap(_deleteLabel);
+    expect(find.text(deleteTitle), findsOneWidget);
+    expect(
+      find.text('Les fiches existantes seront conservées.'),
+      findsOneWidget,
+    );
+    expect(
+      Focus.of(tester.element(dialogText('Annuler'))).hasPrimaryFocus,
+      isTrue,
+    );
+    await app.tap('Annuler');
+    expect(find.text(deleteTitle), findsNothing);
+    expect(find.text('Fnac'), findsOneWidget);
+    final kept = (await tester.runAsync(() => app.store.listCustomSources()))!;
+    expect(kept.map((source) => source.name), ['Fnac']);
+
+    await app.tap(_deleteLabel);
+    await tester.tap(_deleteDialogAction(_deleteLabel));
+    await app.waitFor(find.text('Source supprimée.'));
+    await tester.pumpAndSettle();
+    await app.waitFor(find.text('Aucune source personnalisée.'));
+    expect(find.text('Fnac'), findsNothing);
+    expect(find.text('Netflix'), findsOneWidget);
+    expectLive('Source supprimée.');
+
+    await app.tap('Retour');
+    expect(sourcesFocused(), isTrue);
+    await app.tap('Retour');
+    await app.waitFor(find.text('Décembre 2026'));
+
+    await app.tap('Ajouter une dépense');
+    await app.tap('Paiement');
+    await app.tap('Choisir une source');
+    await app.waitFor(find.text('Netflix'));
+    expect(find.text('Fnac'), findsNothing);
+    for (final label in ['Netflix', 'Spotify', 'YouTube Premium']) {
+      expect(find.text(label), findsOneWidget);
+    }
+    await app.tap('Retour');
+    await app.tap('Retour');
+    await app.tap('Retour');
+    await app.waitFor(find.text('Décembre 2026'));
+
+    await app.tap('Ajouter une dépense');
+    await app.tap('Abonnement');
+    await app.waitFor(find.text('Netflix'));
+    expect(find.text('Fnac'), findsNothing);
+    expect(find.text('Autre'), findsOneWidget);
+    await app.tap('Retour');
+    await app.tap('Retour');
+    await app.waitFor(find.text('Décembre 2026'));
+
+    await app.relaunch();
+    await app.waitFor(find.text('Casque'));
+    app.expectFold('29,98\u00a0€');
+    expect(find.text('Fnac'), findsOneWidget);
+    await app.tap('Casque');
+    expect(find.text('Source'), findsOneWidget);
+    expect(find.text('Fnac'), findsOneWidget);
+    await app.systemBack();
+    await app.tap('Fnac');
+    expect(find.text('Source'), findsNothing);
+    await app.systemBack();
+  });
 
   _flowTest(
     'saves a known monthly subscription due this month and reopens it',

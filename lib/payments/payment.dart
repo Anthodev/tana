@@ -16,6 +16,8 @@ class Payment extends LedgerExpense {
     required this.amountCents,
     required this.date,
     this.isPreorder = false,
+    this.sourceId,
+    this.sourceName,
   });
 
   @override
@@ -31,6 +33,8 @@ class Payment extends LedgerExpense {
   final DateTime date;
 
   final bool isPreorder;
+  final int? sourceId;
+  final String? sourceName;
 }
 
 class RecurringOccurrence extends LedgerExpense {

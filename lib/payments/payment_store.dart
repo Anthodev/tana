@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart' show ThemeMode;
 import 'package:sqflite/sqflite.dart';
 
+import 'expense_source.dart';
 import 'payment.dart';
 import 'recurrence.dart';
 
@@ -11,7 +12,8 @@ class PaymentStore {
   static const String _recurringTable = 'recurring_charges';
   static const String _preferencesTable = 'ledger_preferences';
   static const String _appearanceTable = 'appearance_preferences';
-  static const int _schemaVersion = 4;
+  static const String _sourcesTable = 'expense_sources';
+  static const int _schemaVersion = 5;
 
   final Database _database;
 
@@ -23,6 +25,9 @@ class PaymentStore {
       path,
       options: OpenDatabaseOptions(
         version: _schemaVersion,
+        onConfigure: (database) async {
+          await database.execute('PRAGMA foreign_keys = ON');
+        },
         onCreate: (database, version) async {
           await database.execute('''
 CREATE TABLE payments(
@@ -39,6 +44,7 @@ CREATE TABLE payments(
           await _createRecurringCharges(database);
           await _createLedgerPreferences(database);
           await _createAppearancePreferences(database);
+          await _createExpenseSources(database);
         },
         onUpgrade: (database, oldVersion, newVersion) async {
           if (oldVersion < 2) await _createRecurringCharges(database);
@@ -50,6 +56,7 @@ CREATE TABLE payments(
             await _createLedgerPreferences(database);
           }
           if (oldVersion < 4) await _createAppearancePreferences(database);
+          if (oldVersion < 5) await _createExpenseSources(database);
         },
       ),
     );
@@ -91,11 +98,96 @@ CREATE TABLE appearance_preferences(
 ''');
   }
 
+  // SQLITE_CONSTRAINT and SQLITE_CONSTRAINT_UNIQUE.
+  static const int _sqliteConstraint = 19;
+  static const int _sqliteConstraintUnique = 2067;
+
+  static Future<void> _createExpenseSources(Database database) async {
+    await database.execute('''
+CREATE TABLE expense_sources(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  name_key TEXT NOT NULL UNIQUE,
+  is_builtin INTEGER NOT NULL CHECK(is_builtin IN (0, 1))
+)
+''');
+    for (final builtIn in BuiltInExpenseSource.values) {
+      await database.insert(_sourcesTable, <String, Object?>{
+        'id': builtIn.id,
+        'name': builtIn.label,
+        'name_key': builtIn.label.toLowerCase(),
+        'is_builtin': 1,
+      });
+    }
+    for (final table in const <String>[_table, _recurringTable]) {
+      await database.execute(
+        'ALTER TABLE $table ADD COLUMN source_id INTEGER '
+        'REFERENCES $_sourcesTable(id) ON DELETE SET NULL',
+      );
+      await database.execute('ALTER TABLE $table ADD COLUMN source_name TEXT');
+      await database.execute(
+        'CREATE INDEX ${table}_source_id ON $table(source_id)',
+      );
+    }
+  }
+
+  Future<List<ExpenseSource>> listCustomSources() async {
+    final rows = await _database.query(
+      _sourcesTable,
+      columns: const <String>['id', 'name', 'is_builtin'],
+      where: 'is_builtin = 0',
+      orderBy: 'name_key, id',
+    );
+    return <ExpenseSource>[
+      for (final row in rows)
+        ExpenseSource(
+          id: row['id'] as int,
+          name: row['name'] as String,
+          isBuiltIn: false,
+        ),
+    ];
+  }
+
+  Future<ExpenseSource> createSource(String name) async {
+    final label = name.trim();
+    if (label.isEmpty) {
+      throw const SourceNameException(SourceNameProblem.blank);
+    }
+    try {
+      final id = await _database.insert(_sourcesTable, <String, Object?>{
+        'name': label,
+        'name_key': label.toLowerCase(),
+        'is_builtin': 0,
+      });
+      return ExpenseSource(id: id, name: label, isBuiltIn: false);
+    } on DatabaseException catch (error) {
+      final resultCode = error.getResultCode();
+      if (resultCode != _sqliteConstraint &&
+          resultCode != _sqliteConstraintUnique) {
+        rethrow;
+      }
+      if (error.isUniqueConstraintError('$_sourcesTable.name_key')) {
+        throw const SourceNameException(SourceNameProblem.duplicate);
+      }
+      rethrow;
+    }
+  }
+
+  Future<bool> deleteCustomSource(int id) async {
+    final removed = await _database.delete(
+      _sourcesTable,
+      where: 'id = ? AND is_builtin = 0',
+      whereArgs: <Object?>[id],
+    );
+    return removed > 0;
+  }
+
   Future<Payment> addPayment({
     required String name,
     required int amountCents,
     required DateTime date,
     bool isPreorder = false,
+    ExpenseSource? source,
   }) async {
     final civilDate = DateTime.utc(date.year, date.month, date.day);
     final id = await _database.insert(_table, <String, Object?>{
@@ -103,6 +195,8 @@ CREATE TABLE appearance_preferences(
       'amount_cents': amountCents,
       'paid_on': _dateKey(civilDate),
       'is_preorder': isPreorder ? 1 : 0,
+      'source_id': source?.id,
+      'source_name': source?.name,
     });
     return Payment(
       id: id,
@@ -110,6 +204,8 @@ CREATE TABLE appearance_preferences(
       amountCents: amountCents,
       date: civilDate,
       isPreorder: isPreorder,
+      sourceId: source?.id,
+      sourceName: source?.name,
     );
   }
 
@@ -119,6 +215,7 @@ CREATE TABLE appearance_preferences(
     required int amountCents,
     required RecurrenceCadence cadence,
     required DateTime firstChargeOn,
+    ExpenseSource? source,
   }) async {
     final civilDate = DateTime.utc(
       firstChargeOn.year,
@@ -131,6 +228,8 @@ CREATE TABLE appearance_preferences(
       'amount_cents': amountCents,
       'cadence': cadence.name,
       'first_charge_on': _dateKey(civilDate),
+      'source_id': source?.id,
+      'source_name': source?.name,
     });
     return RecurringCharge(
       id: id,
@@ -139,6 +238,8 @@ CREATE TABLE appearance_preferences(
       amountCents: amountCents,
       cadence: cadence,
       firstChargeOn: civilDate,
+      sourceId: source?.id,
+      sourceName: source?.name,
     );
   }
 
@@ -149,26 +250,42 @@ CREATE TABLE appearance_preferences(
     required DateTime date,
   }) async {
     final civilDate = DateTime.utc(date.year, date.month, date.day);
-    final updated = await _database.update(
-      _table,
-      <String, Object?>{
-        'name': name,
-        'amount_cents': amountCents,
-        'paid_on': _dateKey(civilDate),
-      },
-      where: 'id = ?',
-      whereArgs: <Object?>[payment.id],
-    );
-    if (updated == 0) {
-      throw StateError('Payment ${payment.id} does not exist.');
-    }
-    return Payment(
-      id: payment.id,
-      name: name,
-      amountCents: amountCents,
-      date: civilDate,
-      isPreorder: payment.isPreorder,
-    );
+    return _database.transaction((transaction) async {
+      final updated = await transaction.update(
+        _table,
+        <String, Object?>{
+          'name': name,
+          'amount_cents': amountCents,
+          'paid_on': _dateKey(civilDate),
+        },
+        where: 'id = ?',
+        whereArgs: <Object?>[payment.id],
+      );
+      if (updated == 0) {
+        throw StateError('Payment ${payment.id} does not exist.');
+      }
+      final rows = await transaction.query(
+        _table,
+        columns: const <String>[
+          'id',
+          'is_preorder',
+          'source_id',
+          'source_name',
+        ],
+        where: 'id = ?',
+        whereArgs: <Object?>[payment.id],
+      );
+      final row = rows.single;
+      return Payment(
+        id: row['id'] as int,
+        name: name,
+        amountCents: amountCents,
+        date: civilDate,
+        isPreorder: row['is_preorder'] == 1,
+        sourceId: row['source_id'] as int?,
+        sourceName: row['source_name'] as String?,
+      );
+    });
   }
 
   Future<bool> readIncludePreorders() async {
@@ -224,12 +341,12 @@ CREATE TABLE appearance_preferences(
     final rows = await _database.rawQuery(
       '''
 SELECT id, name, amount_cents, paid_on AS civil_on, is_preorder,
-       NULL AS kind, NULL AS cadence
+       source_id, source_name, NULL AS kind, NULL AS cadence
 FROM payments
 WHERE paid_on >= ? AND paid_on <= ?
 UNION ALL
 SELECT id, name, amount_cents, first_charge_on AS civil_on, 0 AS is_preorder,
-       kind, cadence
+       source_id, source_name, kind, cadence
 FROM recurring_charges
 WHERE first_charge_on <= ?
 ''',
@@ -245,6 +362,8 @@ WHERE first_charge_on <= ?
       final name = row['name'] as String;
       final amountCents = row['amount_cents'] as int;
       final civilDate = _dateFromKey(row['civil_on'] as String);
+      final sourceId = row['source_id'] as int?;
+      final sourceName = row['source_name'] as String?;
       final kind = row['kind'] as String?;
       if (kind == null) {
         final isPreorder = row['is_preorder'] == 1;
@@ -256,6 +375,8 @@ WHERE first_charge_on <= ?
               amountCents: amountCents,
               date: civilDate,
               isPreorder: true,
+              sourceId: sourceId,
+              sourceName: sourceName,
             ),
           );
           preorderTotal += BigInt.from(amountCents);
@@ -267,6 +388,8 @@ WHERE first_charge_on <= ?
             name: name,
             amountCents: amountCents,
             date: civilDate,
+            sourceId: sourceId,
+            sourceName: sourceName,
           ),
         );
       } else {
@@ -277,6 +400,8 @@ WHERE first_charge_on <= ?
           amountCents: amountCents,
           cadence: RecurrenceCadence.values.byName(row['cadence'] as String),
           firstChargeOn: civilDate,
+          sourceId: sourceId,
+          sourceName: sourceName,
         );
         final due = charge.dueOnIn(first);
         if (due == null) continue;

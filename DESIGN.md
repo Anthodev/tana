@@ -95,6 +95,8 @@ Property rows by type:
 | Abonnement | `Récurrence`; `Date du premier prélèvement` (original start date); `Échéance ce mois-ci` (date of the selected occurrence). |
 | Paiement | `Récurrence`; `Date du paiement` (date of the one-off payment or selected recurring occurrence). |
 
+If a saved source name differs from the title, show it as `Source` before the other properties. Removing a source from the catalog does not remove its name from existing fiches.
+
 Detail does not use a content card; it sits directly on the app light.
 
 For a one-off payment, "Supprimer" on Detail opens a confirmation titled `Supprimer ce paiement ?` with the text `Ce paiement sera définitivement supprimé.`. `Annuler` has initial focus. `Annuler`, Back, and tapping outside close the confirmation without changing the payment. Selecting `Supprimer` in the dialog permanently removes this payment and returns to Home with the month’s list and total refreshed.
@@ -108,8 +110,8 @@ Panel-by-panel wizard with one central decision per screen. Sticky top bar: "Ret
 | Step | Content | Advance |
 |---|---|---|
 | Type | Two cards: `Abonnement` (arrows icon) and `Paiement` (bag icon). | Choice → Service or Name |
-| Service | Grid: `Autre`, `Netflix`, `Spotify`, `YouTube Premium`. | Choice → Name (`Autre`) or Amount (known service) |
-| Name | Name field; for a payment, a full-width `Précommande` row with the checkbox on the right. | `Suivant` |
+| Service | Grid: `Autre`, `Netflix`, `Spotify`, `YouTube Premium`; custom sources follow the grid. | Choice → Name (`Autre`) or Amount (listed source) |
+| Name | Name field; for a payment, an optional source control, then a full-width `Précommande` row with the checkbox on the right. | `Suivant` |
 | Montant | Prominent amount field, `inputmode="decimal"`, placeholder `0,00`. | `Suivant` |
 | Récurrence | `Une seule fois`, `Tous les mois`, `Tous les ans`, according to type. | Choice → Date or Summary |
 | Date | Explicitly chosen `Date de sortie` (preorder) or `Date du premier prélèvement` (recurring, defaults to today). | `Suivant` |
@@ -117,7 +119,8 @@ Panel-by-panel wizard with one central decision per screen. Sticky top bar: "Ret
 
 Branches:
 
-- A subscription goes through Service; `Autre` opens the free-name field. A known service supplies the name and advances directly to Amount, skipping Name.
+- A subscription goes through Service; `Autre` opens the free-name field. A listed source supplies the name and advances directly to Amount, skipping Name.
+- For a payment, `Choisir une source` opens an optional picker shared with subscriptions. Selecting a source proposes its name only if the title is blank or still matches the previous source. Removing the source leaves the title in place. Retour or Back cancels the picker and returns focus to its launcher. The summary shows `Source` after `Nom` only when the two differ.
 - A preorder is a one-off payment: the `Précommande` checkbox forces recurrence to `Ponctuelle` and changes the date label to `Date de sortie`. The Récurrence step remains but offers only `Une seule fois`.
 - A payment may be one-off, monthly, or yearly. A subscription may be monthly or yearly.
 - A one-off payment has no Date step: its date is today and remains editable at the summary. To change the first-charge date of a recurring entry, use Retour from the summary to Date.
@@ -144,8 +147,11 @@ Dedicated screen reached from the Home pill, with Retour at the top.
 1. Eyebrow `Préférences`, title `Réglages`.
 2. **Thème** block: `Suivre le système ou forcer un mode.`, then a three-choice segmented control: `Système` / `Clair` / `Sombre`. Geometry and active state are in §8.3.
 3. **Inclure les précommandes dans le total** block: description `Les précommandes restent visibles dans « À recevoir ».`, switch on the right (geometry in §8.3).
+4. **Sources** row: opens a catalog with `Créer une source`, `Mes sources`, and `Sources intégrées`. The built-in sources are read-only. Custom sources are reusable in either Add picker after relaunch.
 
 The theme applies immediately to every screen and the selected mode survives a normal close and relaunch. Système follows changes to the device theme; Clair and Sombre override it. The inclusion setting affects only the total and its note. Retour returns to Home and restores focus to the Réglages pill.
+
+Creating a source requires a nonblank name that does not match an existing source, ignoring surrounding whitespace and case. `Supprimer` on a custom source requires confirmation, with `Annuler` focused initially. Confirming removes it from the pickers but leaves existing fiches and totals unchanged. Returning to Réglages restores focus to the `Sources` row.
 
 ## 4. Total and preorder semantics
 
@@ -431,4 +437,5 @@ Known gap: Detail, Add, and Edit still borrow the Nacre indigo envelope. The tar
 | Home | Order is header, month, total + note, add, À recevoir, Dépenses. Header shows the seal, "tana", and the Réglages pill with no separator. The total is the typographic focus; seigaiha stays behind it and does not impair reading. Preorder cards show date tile, name, amount below the name, and chevron. Expenses share one panel with date left, name + type center, amount right, and wave separators only between rows. Empty states use the exact literals in §3.1. |
 | Detail, Add, Edit, Delete | Detail shows the correct eyebrow, title, amount, and dates. Recurring Detail has no edit or delete action; a subscription shows both its first-charge date and the selected month's due date. Add follows Type → Service (subscription) / Name (payment or `Autre`) → Amount → Recurrence → conditional Date → Summary. `Autre` opens the free name; a preorder forces one-off recurrence and release date. A one-off payment has no Date step and stays editable at the summary. Validation blocks empty names and amounts ≤ 0 with the French field messages. Step numbers are two digits; the primary label is `Suivant` then `Enregistrer`. Saving either type returns to Home and announces `Fiche enregistrée.`; a due row opens its Detail. Editing a one-off payment changes only its name, amount, or date, returns to Detail, and announces `Fiche enregistrée.`. In the delete confirmation, `Annuler` has initial focus; cancelling preserves the payment. Confirming removes only that payment permanently and returns to Home with the list and total refreshed. |
 | Settings and theme | `Système` / `Clair` / `Sombre` apply immediately to every screen and persist after relaunch. `Système` follows device theme changes; manual modes override them. Inclusion is on by default and its state is understandable without color alone. Retour returns Home and focuses the Réglages pill. |
+| Sources | Built-in and custom sources remain selectable offline. Custom sources survive relaunch; names wrap at both reference widths. Cancelling either dialog or picker leaves the catalog and draft unchanged. Confirmed deletion removes the option from both pickers without changing saved titles, source labels, dates, or totals. |
 | Visual and robustness | Light and dark tokens from §5.1 are used without substitution. The four-layer background and masked seigaiha are reproduced; no motif sits in front of content. Glass is limited to secondary controls; cards stay opaque. Buttons have resting, hover, active, and focus states; translations are removed under reduced motion. Every touch target is at least 44 px and safe areas are respected. Text contrast reaches 4.5:1, including hover; focus reaches 3:1. At 320 px and 390 px there is no horizontal scrolling, and long names (6-preorder set) wrap without squeezing the amount or chevron. The variant bar, URL parameters, demo data, and header theme selector are absent from the target. |

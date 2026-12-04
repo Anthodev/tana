@@ -3,6 +3,7 @@ import 'package:flutter/services.dart' show KeyEvent, LogicalKeyboardKey;
 import 'package:material_ui/material_ui.dart';
 
 import '../halo/halo.dart';
+import '../payments/payment_page_parts.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({
@@ -11,12 +12,14 @@ class SettingsPage extends StatefulWidget {
     required this.onCommit,
     required this.themeMode,
     required this.onThemeCommit,
+    required this.onOpenSources,
   });
 
   final bool includePreorders;
   final Future<void> Function(bool include) onCommit;
   final ValueListenable<ThemeMode> themeMode;
   final Future<void> Function(ThemeMode mode) onThemeCommit;
+  final Future<void> Function() onOpenSources;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -27,6 +30,8 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _saving = false;
   bool _failed = false;
   bool _showSwitchFocus = false;
+  bool _sourcesOpen = false;
+  final FocusNode _sourcesFocus = FocusNode(debugLabel: 'settings-sources');
   final FocusNode _titleFocus = FocusNode(
     debugLabel: 'settings-title',
     skipTraversal: true,
@@ -49,6 +54,7 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void dispose() {
     _titleFocus.dispose();
+    _sourcesFocus.dispose();
     for (final node in _themeFocusNodes) {
       node.dispose();
     }
@@ -56,8 +62,25 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   void _back() {
-    if (_saving || ModalRoute.of(context)?.isCurrent != true) return;
+    if (_saving || _sourcesOpen || ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
     Navigator.of(context).pop<void>();
+  }
+
+  Future<void> _openSources() async {
+    if (_saving || _sourcesOpen || ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    _sourcesOpen = true;
+    try {
+      await widget.onOpenSources();
+    } finally {
+      _sourcesOpen = false;
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        _sourcesFocus.requestFocus();
+      }
+    }
   }
 
   Future<void> _toggle() {
@@ -91,7 +114,9 @@ class _SettingsPageState extends State<SettingsPage> {
     Future<void> Function() commit, {
     VoidCallback? onCommitted,
   }) async {
-    if (_saving || ModalRoute.of(context)?.isCurrent != true) return;
+    if (_saving || _sourcesOpen || ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
     setState(() {
       _saving = true;
       _failed = false;
@@ -171,6 +196,38 @@ class _SettingsPageState extends State<SettingsPage> {
               HaloPanel(
                 padding: const EdgeInsets.all(16),
                 child: _buildSwitch(context, colors),
+              ),
+              const SizedBox(height: 12),
+              HaloPanel(
+                child: OutlinedButton(
+                  focusNode: _sourcesFocus,
+                  onPressed: _saving ? null : _openSources,
+                  style: paymentControlStyle(
+                    context,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
+                    minHeight: 44,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Sources',
+                          style: HaloTypography.fieldLabel(colors),
+                        ),
+                      ),
+                      ExcludeSemantics(
+                        child: Icon(
+                          Icons.chevron_right_rounded,
+                          color: colors.soft,
+                          size: 20,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
               if (_failed)
                 Padding(
