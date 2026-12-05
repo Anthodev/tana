@@ -27,12 +27,16 @@ class PaymentPageLayout extends StatelessWidget {
     required this.child,
     this.stepLabel,
     this.contentKey,
+    this.sliverContent = false,
   });
 
   final VoidCallback? onBack;
   final Widget child;
   final String? stepLabel;
   final Key? contentKey;
+
+  /// [child] provides its own scroll view; content stays a padded box.
+  final bool sliverContent;
 
   @override
   Widget build(BuildContext context) {
@@ -50,7 +54,8 @@ class PaymentPageLayout extends StatelessWidget {
             ),
           ),
           Expanded(
-            child: HaloContent(key: contentKey, scrollable: true, child: child),
+            child:
+                HaloContent(key: contentKey, scrollable: !sliverContent, child: child),
           ),
         ],
       ),
@@ -221,14 +226,18 @@ class PaymentChoice extends StatelessWidget {
     required this.label,
     this.semanticsLabel,
     this.icon,
+    this.image,
+    this.labelMaxLines,
     this.checked,
     this.focusNode,
     required this.onPressed,
-  });
+  }) : assert(icon == null || image == null);
 
   final String label;
   final String? semanticsLabel;
   final IconData? icon;
+  final Widget? image;
+  final int? labelMaxLines;
   final bool? checked;
   final FocusNode? focusNode;
   final VoidCallback onPressed;
@@ -237,6 +246,10 @@ class PaymentChoice extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = HaloColors.of(context);
     final icon = this.icon;
+    final decoration =
+        image ??
+        (icon == null ? null : Icon(icon, size: 26, color: colors.dateInk));
+    final labelOverflow = labelMaxLines == null ? null : TextOverflow.ellipsis;
     final checked = this.checked;
     final key = SizedBox(
       width: double.infinity,
@@ -259,7 +272,7 @@ class PaymentChoice extends StatelessWidget {
           style: paymentControlStyle(
             context,
             padding: const EdgeInsets.all(14),
-            minHeight: icon == null ? 52 : 92,
+            minHeight: decoration == null ? 52 : 92,
             restingSide: BorderSide(
               color: checked == true ? colors.accent : colors.inputRim,
             ),
@@ -268,9 +281,9 @@ class PaymentChoice extends StatelessWidget {
               ? Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (icon != null) ...[
+                    if (decoration != null) ...[
                       ExcludeSemantics(
-                        child: Icon(icon, size: 26, color: colors.dateInk),
+                        child: SizedBox.square(dimension: 26, child: decoration),
                       ),
                       const SizedBox(height: 7),
                     ],
@@ -278,12 +291,21 @@ class PaymentChoice extends StatelessWidget {
                       label,
                       semanticsLabel: semanticsLabel,
                       textAlign: TextAlign.center,
+                      maxLines: labelMaxLines,
+                      overflow: labelOverflow,
                     ),
                   ],
                 )
               : Row(
                   children: [
-                    Expanded(child: Text(label, semanticsLabel: semanticsLabel)),
+                    Expanded(
+                      child: Text(
+                        label,
+                        semanticsLabel: semanticsLabel,
+                        maxLines: labelMaxLines,
+                        overflow: labelOverflow,
+                      ),
+                    ),
                     const SizedBox(width: 8),
                     ExcludeSemantics(
                       child: Icon(

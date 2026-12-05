@@ -1,14 +1,65 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../halo/halo.dart';
+import '../payments/dashboard_icons.dart';
 import '../payments/expense_source.dart';
 import '../payments/payment_page_parts.dart';
 import '../payments/payment_store.dart';
+import '../payments/source_logo_catalog.dart';
+import 'source_logo_picker_page.dart';
+
+Future<ExpenseSource?> showCreateSourceDialog(
+  BuildContext context, {
+  required PaymentStore store,
+  String initialName = '',
+  DashboardIconsClient? dashboardIconsClient,
+}) async {
+  final outcome = await _showSourceEditorDialog(
+    context,
+    store: store,
+    initialName: initialName,
+    dashboardIconsClient: dashboardIconsClient,
+  );
+  return outcome?.created;
+}
+
+Future<_SourceEditorOutcome?> _showSourceEditorDialog(
+  BuildContext context, {
+  required PaymentStore store,
+  required DashboardIconsClient? dashboardIconsClient,
+  String initialName = '',
+  ExpenseSource? source,
+}) async {
+  final navigator = Navigator.of(context, rootNavigator: true);
+  final theme = Theme.of(context);
+  final dialog = DialogRoute<_SourceEditorOutcome>(
+    context: context,
+    requestFocus: true,
+    themes: InheritedTheme.capture(from: context, to: navigator.context),
+    barrierColor:
+        DialogTheme.of(context).barrierColor ??
+        theme.dialogTheme.barrierColor ??
+        (theme.useMaterial3
+            ? theme.colorScheme.scrim.withValues(alpha: 0.32)
+            : Colors.black54),
+    traversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
+    builder: (_) => _SourceEditorDialog(
+      store: store,
+      source: source,
+      initialName: initialName,
+      dashboardIconsClient: dashboardIconsClient,
+    ),
+  );
+  final outcome = await navigator.push(dialog);
+  await dialog.completed;
+  return outcome;
+}
 
 class SourcesPage extends StatefulWidget {
-  const SourcesPage({super.key, required this.store});
+  const SourcesPage({super.key, required this.store, this.dashboardIconsClient});
 
   final PaymentStore store;
+  final DashboardIconsClient? dashboardIconsClient;
 
   @override
   State<SourcesPage> createState() => _SourcesPageState();
@@ -61,20 +112,25 @@ class _SourcesPageState extends State<SourcesPage> {
     _focusControl(_createFocus);
   }
 
-  Future<void> _create() async {
+  Future<void> _openEditor({ExpenseSource? source, FocusNode? editFocus}) async {
     if (!_canAct) return;
+    final launcher = editFocus ?? _createFocus;
+    launcher.requestFocus();
     _dialogOpen = true;
-    final created = await showDialog<bool>(
-      context: context,
-      requestFocus: true,
-      builder: (_) => _CreateSourceDialog(store: widget.store),
+    final outcome = await _showSourceEditorDialog(
+      context,
+      store: widget.store,
+      source: source,
+      dashboardIconsClient: widget.dashboardIconsClient,
     );
     _dialogOpen = false;
     if (!_isCurrent) return;
-    if (created == true) {
-      _reloadAfterChange('Source créée.');
+    if (outcome == null) {
+      launcher.requestFocus();
+    } else if (outcome.stale) {
+      _reloadAfterChange('Cette source n’est plus disponible.');
     } else {
-      _createFocus.requestFocus();
+      _reloadAfterChange(source == null ? 'Source créée.' : 'Logo mis à jour.');
     }
   }
 
@@ -165,7 +221,7 @@ class _SourcesPageState extends State<SourcesPage> {
             HaloPrimaryButton(
               focusNode: _createFocus,
               label: 'Créer une source',
-              onPressed: _deleting ? null : _create,
+              onPressed: _deleting ? null : _openEditor,
             ),
             if (_notice case final notice?) ...[
               const SizedBox(height: 8),
@@ -206,7 +262,19 @@ class _SourcesPageState extends State<SourcesPage> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         for (final source in sources)
-                          _buildCustomSource(context, source),
+                          _CustomSourceRow(
+                            key: ValueKey(source.id),
+                            source: source,
+                            store: widget.store,
+                            deleteFocus: _failedDeleteId == source.id
+                                ? _retryDeleteFocus
+                                : null,
+                            onEdit: _deleting
+                                ? null
+                                : (focus) =>
+                                      _openEditor(source: source, editFocus: focus),
+                            onDelete: _deleting ? null : () => _delete(source),
+                          ),
                       ],
                     );
                   },
@@ -229,34 +297,80 @@ class _SourcesPageState extends State<SourcesPage> {
       ),
     ),
   );
+}
 
-  Widget _buildCustomSource(BuildContext context, ExpenseSource source) {
+class _CustomSourceRow extends StatefulWidget {
+  const _CustomSourceRow({
+    required super.key,
+    required this.source,
+    required this.store,
+    required this.deleteFocus,
+    required this.onEdit,
+    required this.onDelete,
+  });
+
+  final ExpenseSource source;
+  final PaymentStore store;
+  final FocusNode? deleteFocus;
+  final ValueChanged<FocusNode>? onEdit;
+  final VoidCallback? onDelete;
+
+  @override
+  State<_CustomSourceRow> createState() => _CustomSourceRowState();
+}
+
+class _CustomSourceRowState extends State<_CustomSourceRow> {
+  final _editFocus = FocusNode(debugLabel: 'sources-edit-logo');
+
+  @override
+  void dispose() {
+    _editFocus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final colors = HaloColors.of(context);
+    final source = widget.source;
+    final logo = SourceLogoImage.resolve(store: widget.store, id: source.logoId);
+    final onEdit = widget.onEdit;
     return Column(
-      key: ValueKey(source.id),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
           children: [
+            if (logo != null) ...[
+              logo,
+              const SizedBox(width: 8),
+            ],
             Expanded(child: Text(source.name)),
-            const SizedBox(width: 8),
-            Flexible(
-              child: TextButton(
-                focusNode: _failedDeleteId == source.id
-                    ? _retryDeleteFocus
-                    : null,
-                style: _actionStyle(context, destructive: true),
-                onPressed: _deleting ? null : () => _delete(source),
-                child: Semantics(
-                  label: 'Supprimer la source ${source.name}',
-                  excludeSemantics: true,
-                  child: const Text('Supprimer'),
-                ),
+          ],
+        ),
+        Wrap(
+          children: [
+            TextButton(
+              focusNode: _editFocus,
+              style: _actionStyle(context),
+              onPressed: onEdit == null ? null : () => onEdit(_editFocus),
+              child: Semantics(
+                label: 'Modifier le logo de la source ${source.name}',
+                excludeSemantics: true,
+                child: const Text('Modifier le logo'),
+              ),
+            ),
+            TextButton(
+              focusNode: widget.deleteFocus,
+              style: _actionStyle(context, destructive: true),
+              onPressed: widget.onDelete,
+              child: Semantics(
+                label: 'Supprimer la source ${source.name}',
+                excludeSemantics: true,
+                child: const Text('Supprimer'),
               ),
             ),
           ],
         ),
-        if (_failedDeleteId == source.id)
+        if (widget.deleteFocus != null)
           const _SourceMessage(
             'Impossible de supprimer la source.',
             error: true,
@@ -268,49 +382,120 @@ class _SourcesPageState extends State<SourcesPage> {
   }
 }
 
-class _CreateSourceDialog extends StatefulWidget {
-  const _CreateSourceDialog({required this.store});
+typedef _SourceEditorOutcome = ({ExpenseSource? created, bool stale});
+
+class _SourceEditorDialog extends StatefulWidget {
+  const _SourceEditorDialog({
+    required this.store,
+    required this.source,
+    required this.initialName,
+    required this.dashboardIconsClient,
+  });
 
   final PaymentStore store;
+  final ExpenseSource? source;
+  final String initialName;
+  final DashboardIconsClient? dashboardIconsClient;
 
   @override
-  State<_CreateSourceDialog> createState() => _CreateSourceDialogState();
+  State<_SourceEditorDialog> createState() => _SourceEditorDialogState();
 }
 
-class _CreateSourceDialogState extends State<_CreateSourceDialog> {
-  final _name = TextEditingController();
+class _SourceEditorDialogState extends State<_SourceEditorDialog> {
+  late final _name = TextEditingController(text: widget.initialName);
   final _nameFocus = FocusNode(debugLabel: 'sources-name');
+  final _logoFocus = FocusNode(debugLabel: 'sources-logo');
+  late SourceLogoSelection? _logo = switch (widget.source?.logoId) {
+    final id? => SourceLogoSelection(id, null),
+    null => null,
+  };
+  bool _pickerOpen = false;
   TextEditingValue? _pendingName;
   bool _failed = false;
   String? _nameError;
 
   bool get _saving => _pendingName != null;
+  bool get _busy => _saving || _pickerOpen;
+  bool get _canSubmit =>
+      !_busy && (widget.source == null || _logo?.id != widget.source!.logoId);
   bool get _isCurrent => mounted && ModalRoute.of(context)?.isCurrent == true;
 
   @override
   void dispose() {
     _name.dispose();
     _nameFocus.dispose();
+    _logoFocus.dispose();
     super.dispose();
   }
 
   void _cancel() {
-    if (!_saving && _isCurrent) Navigator.of(context).pop<bool>();
+    if (!_busy && _isCurrent) Navigator.of(context).pop<_SourceEditorOutcome>();
+  }
+
+  Future<void> _pickLogo() async {
+    if (_busy || !_isCurrent) return;
+    final navigator = Navigator.of(context);
+    final bundle = DefaultAssetBundle.of(context);
+    final picker = MaterialPageRoute<SourceLogoSelection>(
+      builder: (_) => SourceLogoPickerPage(
+        bundle: bundle,
+        loadStoredLogo: widget.store.loadSourceLogo,
+        dashboardIconsClient: widget.dashboardIconsClient,
+      ),
+    );
+    setState(() => _pickerOpen = true);
+    final selected = await navigator.push(picker);
+    await picker.completed;
+    if (!mounted) return;
+    setState(() {
+      _pickerOpen = false;
+      if (selected != null && _isCurrent) _logo = selected;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_busy || !_isCurrent) return;
+      _logoFocus.requestFocus();
+      final control = _logoFocus.context;
+      if (control != null) Scrollable.ensureVisible(control);
+    });
+  }
+
+  void _removeLogo() {
+    if (_busy || !_isCurrent) return;
+    _logoFocus.requestFocus();
+    setState(() => _logo = null);
   }
 
   Future<void> _submit() async {
-    if (_saving) return;
+    if (!_canSubmit) return;
     final route = ModalRoute.of(context);
     if (route?.isCurrent != true) return;
     final navigator = Navigator.of(context);
     final submitted = _name.value;
+    final source = widget.source;
+    final submittedLogo = _logo;
     setState(() {
       _pendingName = submitted;
       _failed = false;
       _nameError = null;
     });
+    final ExpenseSource? created;
+    final bool stale;
     try {
-      await widget.store.createSource(submitted.text);
+      if (source == null) {
+        created = await widget.store.createSource(
+          submitted.text,
+          logoId: submittedLogo?.id,
+          logoBytes: submittedLogo?.bytes,
+        );
+        stale = false;
+      } else {
+        created = null;
+        stale = !await widget.store.updateCustomSourceLogo(
+          source.id,
+          logoId: submittedLogo?.id,
+          logoBytes: submittedLogo?.bytes,
+        );
+      }
     } on SourceNameException catch (error) {
       if (!mounted) return;
       setState(() {
@@ -328,14 +513,16 @@ class _CreateSourceDialogState extends State<_CreateSourceDialog> {
         _pendingName = null;
         _failed = true;
       });
-      if (route?.isCurrent == true) _nameFocus.requestFocus();
+      if (source == null && route?.isCurrent == true) _nameFocus.requestFocus();
       return;
     }
-    if (mounted && route?.isCurrent == true) navigator.pop(true);
+    if (mounted && route?.isCurrent == true) {
+      navigator.pop((created: created, stale: stale));
+    }
   }
 
   @override
-  Widget build(BuildContext context) => PopScope<bool>(
+  Widget build(BuildContext context) => PopScope<_SourceEditorOutcome>(
     canPop: false,
     onPopInvokedWithResult: (didPop, _) {
       if (!didPop) _cancel();
@@ -344,6 +531,13 @@ class _CreateSourceDialogState extends State<_CreateSourceDialog> {
   );
 
   Widget _buildDialog(BuildContext context) {
+    final source = widget.source;
+    final draft = _logo;
+    final logo = SourceLogoImage.resolve(
+      store: widget.store,
+      id: draft?.id,
+      bytes: draft?.bytes,
+    );
     final visibleHeight =
         MediaQuery.sizeOf(context).height -
         MediaQuery.viewInsetsOf(context).vertical;
@@ -356,45 +550,73 @@ class _CreateSourceDialogState extends State<_CreateSourceDialog> {
       titlePadding: compact ? const EdgeInsets.fromLTRB(20, 8, 20, 0) : null,
       contentPadding: compact ? const EdgeInsets.fromLTRB(20, 4, 20, 0) : null,
       actionsPadding: compact ? const EdgeInsets.fromLTRB(12, 0, 12, 4) : null,
-      title: const Text('Créer une source'),
+      title: Text(source == null ? 'Créer une source' : 'Modifier le logo'),
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          HaloTextField(
-            autofocus: true,
-            readOnly: _saving,
-            focusNode: _nameFocus,
-            label: 'Nom',
-            controller: _name,
-            errorText: _nameError,
-            textInputAction: TextInputAction.done,
-            onEditingComplete: _submit,
-            onChanged: (_) {
-              final pending = _pendingName;
-              if (pending != null) {
-                _name.value = pending;
-                return;
-              }
-              if (_nameError != null) setState(() => _nameError = null);
-            },
+          if (source == null)
+            HaloTextField(
+              autofocus: true,
+              readOnly: _busy,
+              focusNode: _nameFocus,
+              label: 'Nom',
+              controller: _name,
+              errorText: _nameError,
+              textInputAction: TextInputAction.done,
+              onEditingComplete: _submit,
+              onChanged: (_) {
+                final pending = _pendingName;
+                if (pending != null) {
+                  _name.value = pending;
+                  return;
+                }
+                if (_nameError != null) setState(() => _nameError = null);
+              },
+            )
+          else
+            Text(source.name),
+          const SizedBox(height: 8),
+          Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              ?logo,
+              TextButton(
+                autofocus: source != null,
+                focusNode: _logoFocus,
+                style: _actionStyle(context),
+                onPressed: _busy ? null : _pickLogo,
+                child: Text(draft == null ? 'Choisir un logo' : 'Changer le logo'),
+              ),
+              if (draft != null)
+                TextButton(
+                  style: _actionStyle(context),
+                  onPressed: _busy ? null : _removeLogo,
+                  child: const Text('Retirer le logo'),
+                ),
+            ],
           ),
           if (_failed) ...[
             const SizedBox(height: 8),
-            const _SourceMessage('Impossible de créer la source.', error: true),
+            _SourceMessage(
+              source == null
+                  ? 'Impossible de créer la source.'
+                  : 'Impossible de modifier le logo.',
+              error: true,
+            ),
           ],
         ],
       ),
       actions: [
         TextButton(
           style: _actionStyle(context),
-          onPressed: _saving ? null : _cancel,
+          onPressed: _busy ? null : _cancel,
           child: const Text('Annuler'),
         ),
         TextButton(
           style: _actionStyle(context),
-          onPressed: _saving ? null : _submit,
-          child: const Text('Créer'),
+          onPressed: _canSubmit ? _submit : null,
+          child: Text(source == null ? 'Créer' : 'Enregistrer'),
         ),
       ],
     );

@@ -1,12 +1,15 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../halo/halo.dart';
+import '../settings/sources_page.dart' show showCreateSourceDialog;
+import 'dashboard_icons.dart';
 import 'expense_source.dart';
 import 'payment_format.dart';
 import 'payment_page_parts.dart';
 import 'payment_store.dart';
 import 'recurrence.dart';
 import 'source_choices.dart';
+import 'source_logo_catalog.dart';
 
 enum _Step {
   type('Type'),
@@ -25,10 +28,16 @@ enum _Step {
 }
 
 class AddPaymentPage extends StatefulWidget {
-  const AddPaymentPage({super.key, required this.store, required this.now});
+  const AddPaymentPage({
+    super.key,
+    required this.store,
+    required this.now,
+    this.dashboardIconsClient,
+  });
 
   final PaymentStore store;
   final DateTime Function() now;
+  final DashboardIconsClient? dashboardIconsClient;
 
   @override
   State<AddPaymentPage> createState() => _AddPaymentPageState();
@@ -53,6 +62,7 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
   String? _fieldError;
   bool _saving = false;
   bool _saveFailed = false;
+  bool _sourceOverlayOpen = false;
 
   bool get _isSubscription => _kind == RecurringKind.subscription;
   String get _typeLabel =>
@@ -64,7 +74,9 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
   String get _resolvedName =>
       (_isSubscription ? _source?.name : null) ?? _name!;
   bool get _canInteract =>
-      !_saving && ModalRoute.of(context)?.isCurrent == true;
+      !_saving &&
+      !_sourceOverlayOpen &&
+      ModalRoute.of(context)?.isCurrent == true;
 
   List<_Step> get _path => [
     _Step.type,
@@ -143,11 +155,15 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
 
   void _selectService(ExpenseSource? source) {
     if (_step != _Step.service || !_canInteract) return;
+    _applyService(source);
+  }
+
+  void _applyService(ExpenseSource? source) {
     if (source?.id != _source?.id) {
       _source = source;
       _clearDraft();
     }
-    _advance();
+    _goTo(source == null ? _Step.nameEntry : _Step.amount);
   }
 
   bool get _canChangePaymentSource =>
@@ -156,35 +172,46 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
   Future<void> _pickSource() async {
     if (!_canChangePaymentSource) return;
     _sourceFocus.requestFocus();
-    final source = await Navigator.of(context).push(
-      MaterialPageRoute<ExpenseSource>(
-        builder: (context) {
-          void close([ExpenseSource? result]) {
-            if (ModalRoute.of(context)?.isCurrent == true) {
-              Navigator.of(context).pop(result);
-            }
+    final picker = MaterialPageRoute<({ExpenseSource? source})>(
+      builder: (context) {
+        void close([({ExpenseSource? source})? result]) {
+          if (ModalRoute.of(context)?.isCurrent == true) {
+            Navigator.of(context).pop(result);
           }
+        }
 
-          return PaymentPageLayout(
-            onBack: close,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const PaymentHeading(
-                  eyebrow: kPaymentTypeLabel,
-                  title: 'Choisir une source',
-                ),
-                const SizedBox(height: 17),
-                SourceChoices(store: widget.store, onSelected: close),
-              ],
-            ),
-          );
-        },
-      ),
+        return PaymentPageLayout(
+          onBack: close,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const PaymentHeading(
+                eyebrow: kPaymentTypeLabel,
+                title: 'Choisir une source',
+              ),
+              const SizedBox(height: 17),
+              SourceChoices(
+                store: widget.store,
+                onSelected: (source) => close((source: source)),
+                onManual: () => close((source: null)),
+              ),
+            ],
+          ),
+        );
+      },
     );
+    _sourceOverlayOpen = true;
+    final result = await Navigator.of(context).push(picker);
+    await picker.completed;
+    _sourceOverlayOpen = false;
     if (!mounted || !_canChangePaymentSource) return;
     _sourceFocus.requestFocus();
-    if (source == null) return;
+    if (result == null) return;
+    final source = result.source;
+    if (source == null) {
+      _removeSource();
+      return;
+    }
     final title = _nameInput.text;
     setState(() {
       if (title.trim().isEmpty || title == _source?.name) {
@@ -199,6 +226,27 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
     if (!_canChangePaymentSource || _source == null) return;
     setState(() => _source = null);
     _sourceFocus.requestFocus();
+  }
+
+  bool get _canCreateSubscriptionSource =>
+      _step == _Step.nameEntry && _isSubscription && _canInteract;
+
+  Future<void> _createSubscriptionSource() async {
+    if (!_canCreateSubscriptionSource) return;
+    _sourceOverlayOpen = true;
+    final source = await showCreateSourceDialog(
+      context,
+      store: widget.store,
+      initialName: _nameInput.text.trim(),
+      dashboardIconsClient: widget.dashboardIconsClient,
+    );
+    _sourceOverlayOpen = false;
+    if (!mounted || !_canCreateSubscriptionSource) return;
+    if (source == null) {
+      _currentFocus.requestFocus();
+      return;
+    }
+    _applyService(source);
   }
 
   void _clearFieldError(String _) {
@@ -395,6 +443,10 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
                     label: _source == null
                         ? 'Choisir une source'
                         : 'Source : ${_source!.name}',
+                    image: SourceLogoImage.resolve(
+                      store: widget.store,
+                      id: _source?.logoId,
+                    ),
                     focusNode: _sourceFocus,
                     onPressed: _pickSource,
                   ),
@@ -411,7 +463,10 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
                   ),
                 ],
               )
-            : null,
+            : HaloTextButton(
+                label: 'Créer une source',
+                onPressed: _createSubscriptionSource,
+              ),
       ),
       _Step.amount => _inputStep(
         controller: _amountInput,

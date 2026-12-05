@@ -3,11 +3,13 @@ class ExpenseSource {
     required this.id,
     required this.name,
     required this.isBuiltIn,
+    this.logoId,
   });
 
   final int id;
   final String name;
   final bool isBuiltIn;
+  final String? logoId;
 }
 
 enum BuiltInExpenseSource {

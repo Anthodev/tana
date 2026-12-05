@@ -4,6 +4,7 @@ import 'package:sqflite/sqflite.dart' as sqflite;
 
 import 'halo/halo.dart';
 import 'payments/add_payment_page.dart';
+import 'payments/dashboard_icons.dart';
 import 'payments/payment.dart';
 import 'payments/payment_detail_page.dart';
 import 'payments/payment_format.dart';
@@ -15,7 +16,12 @@ import 'settings/sources_page.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await initializePaymentDateFormatting();
-  runApp(const MainApp(openStore: _openPaymentStore));
+  runApp(
+    const MainApp(
+      openStore: _openPaymentStore,
+      dashboardIconsClient: DashboardIconsClient(),
+    ),
+  );
 }
 
 Future<PaymentStore> _openPaymentStore() async {
@@ -27,10 +33,16 @@ Future<PaymentStore> _openPaymentStore() async {
 }
 
 class MainApp extends StatefulWidget {
-  const MainApp({super.key, required this.openStore, this.now = DateTime.now});
+  const MainApp({
+    super.key,
+    required this.openStore,
+    this.now = DateTime.now,
+    this.dashboardIconsClient,
+  });
 
   final PaymentStoreOpener openStore;
   final DateTime Function() now;
+  final DashboardIconsClient? dashboardIconsClient;
 
   @override
   State<MainApp> createState() => _MainAppState();
@@ -70,7 +82,11 @@ class _MainAppState extends State<MainApp> {
           now: widget.now,
           onAddPayment: (store) => Navigator.of(context).push<bool>(
             MaterialPageRoute<bool>(
-              builder: (_) => AddPaymentPage(store: store, now: widget.now),
+              builder: (_) => AddPaymentPage(
+                store: store,
+                now: widget.now,
+                dashboardIconsClient: widget.dashboardIconsClient,
+              ),
             ),
           ),
           onOpenExpense: (store, expense, onChanged) async {
@@ -101,7 +117,10 @@ class _MainAppState extends State<MainApp> {
                     onThemeCommit: (mode) => _commitTheme(store, mode),
                     onOpenSources: () => Navigator.of(context).push<void>(
                       MaterialPageRoute<void>(
-                        builder: (_) => SourcesPage(store: store),
+                        builder: (_) => SourcesPage(
+                          store: store,
+                          dashboardIconsClient: widget.dashboardIconsClient,
+                        ),
                       ),
                     ),
                   ),

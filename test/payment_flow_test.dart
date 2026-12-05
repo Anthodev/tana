@@ -1,16 +1,22 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' show CheckedState, Tristate;
 
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/services.dart'
+    show AssetBundle, ByteData, LogicalKeyboardKey, rootBundle;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:tana/main.dart';
 import 'package:tana/halo/halo.dart';
+import 'package:tana/payments/dashboard_icons.dart';
 import 'package:tana/payments/payment_format.dart';
+import 'package:tana/payments/payment_page_parts.dart';
 import 'package:tana/payments/payment_store.dart';
 import 'package:tana/payments/recurrence.dart';
+import 'package:tana/payments/source_logo_catalog.dart';
 
 const _deleteLabel = 'Supprimer';
 const _deleteTitle = 'Supprimer ce paiement ?';
@@ -21,6 +27,54 @@ Finder _deleteDialogAction(String label) => find.descendant(
   of: find.byType(AlertDialog),
   matching: find.widgetWithText(TextButton, label),
 );
+
+Finder _dialogText(String label) =>
+    find.descendant(of: find.byType(AlertDialog), matching: find.text(label));
+
+Finder _dialogAction(String label) => find.descendant(
+  of: find.byType(AlertDialog),
+  matching: find.widgetWithText(TextButton, label),
+);
+
+const _debianAsset = 'assets/source_logos/debian-open-logo.png';
+const _jellyfinAsset = 'assets/source_logos/jellyfin-mark.png';
+
+Finder _logoPreview(String asset) => find.byWidgetPredicate((widget) {
+  if (widget is! Image) return false;
+  final image = widget.image;
+  return image is AssetImage && image.assetName == asset;
+});
+
+Future<void> _expectRenderedLogo(
+  WidgetTester tester,
+  String asset, {
+  int count = 1,
+}) async {
+  final previews = _logoPreview(asset);
+  expect(previews, findsNWidgets(count));
+  if (count == 0) return;
+  for (var attempt = 0; attempt < 100; attempt++) {
+    final rawImages = tester
+        .widgetList<RawImage>(
+          find.descendant(of: previews, matching: find.byType(RawImage)),
+        )
+        .toList();
+    if (rawImages.length == count &&
+        rawImages.every((image) => image.image != null)) {
+      for (final image in rawImages) {
+        expect(image.width, 26);
+        expect(image.height, 26);
+        expect(image.fit, BoxFit.contain);
+      }
+      return;
+    }
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 20)),
+    );
+    await tester.pump();
+  }
+  fail('Logo preview $asset never decoded.');
+}
 
 void main() {
   setUpAll(() async {
@@ -193,11 +247,16 @@ void main() {
     await app.tap('Annuler');
     expect(find.text('Choisir une date'), findsOneWidget);
     final next = find.widgetWithText(HaloPrimaryButton, 'Suivant');
-    BoxDecoration nextFace() => tester
-        .widget<AnimatedContainer>(
-          find.descendant(of: next, matching: find.byType(AnimatedContainer)),
-        )
-        .decoration! as BoxDecoration;
+    BoxDecoration nextFace() =>
+        tester
+                .widget<AnimatedContainer>(
+                  find.descendant(
+                    of: next,
+                    matching: find.byType(AnimatedContainer),
+                  ),
+                )
+                .decoration!
+            as BoxDecoration;
     expect(tester.widget<HaloPrimaryButton>(next).onPressed, isNull);
     final disabledFace = nextFace();
     expect(disabledFace.gradient, isNull);
@@ -972,7 +1031,7 @@ void main() {
         Focus.of(tester.element(find.text(chooseSource))).hasPrimaryFocus,
         isTrue,
       );
-      expect(find.text('Autre'), findsNothing);
+      expect(find.text('Autre'), findsOneWidget);
       for (final label in ['Netflix', 'Spotify', 'YouTube Premium']) {
         expect(find.text(label), findsOneWidget);
       }
@@ -1074,6 +1133,147 @@ void main() {
     },
   );
 
+  _flowTest(
+    'keeps a payment source on cancel but clears it with Autre',
+    (app) async {
+      final tester = app.tester;
+      const chooseSource = 'Choisir une source';
+
+      await app.tap('Ajouter une dépense');
+      await app.tap('Paiement');
+      await app.enter('Casque');
+      await app.tap(chooseSource);
+      await app.waitFor(find.text('Fnac'));
+      expect(find.text('Autre'), findsOneWidget);
+      await app.tap('Fnac');
+      expect(app.input.controller.text, 'Casque');
+      expect(find.text('Source : Fnac'), findsOneWidget);
+
+      await app.tap('Source : Fnac');
+      await app.waitFor(find.text('Fnac'));
+      await app.tap('Retour');
+      expect(find.text('Source : Fnac'), findsOneWidget);
+      expect(app.input.controller.text, 'Casque');
+
+      await app.tap('Source : Fnac');
+      await app.waitFor(find.text('Fnac'));
+      await app.systemBack();
+      expect(find.text('Source : Fnac'), findsOneWidget);
+      expect(app.input.controller.text, 'Casque');
+
+      await app.tap('Source : Fnac');
+      await app.waitFor(find.text('Autre'));
+      await app.tap('Autre');
+      expect(find.text(chooseSource), findsOneWidget);
+      expect(find.text('Source : Fnac'), findsNothing);
+      expect(app.input.controller.text, 'Casque');
+      expect(
+        Focus.of(tester.element(find.text(chooseSource))).hasPrimaryFocus,
+        isTrue,
+      );
+
+      await app.tap('Suivant');
+      expect(find.text('Étape 03 · Montant'), findsOneWidget);
+      await app.enter('24,99');
+      await app.tap('Suivant');
+      await app.tap('Une seule fois');
+      expect(find.text('Source'), findsNothing);
+      await app.save();
+      await app.waitFor(find.text('Casque'));
+      expect(find.text('Source'), findsNothing);
+      expect(find.text('24,99\u00a0€'), findsNWidgets(2));
+    },
+    seed: (store) async {
+      await store.createSource('Fnac');
+    },
+  );
+
+  _flowTest(
+    'creates an optional reusable source from a manual subscription name',
+    (app) async {
+      final tester = app.tester;
+      const createSource = 'Créer une source';
+
+      Finder dialogEntry() => find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(EditableText),
+      );
+
+      await app.tap('Ajouter une dépense');
+      await app.tap('Abonnement');
+      await app.waitFor(find.text('Autre'));
+      await app.tap('Autre');
+      expect(find.text('Étape 03 · Nom'), findsOneWidget);
+      await app.enter('Mon serveur');
+
+      await app.tap('Suivant');
+      expect(find.text('Étape 04 · Montant'), findsOneWidget);
+      expect(
+        (await tester.runAsync(() => app.store.listCustomSources()))!,
+        isEmpty,
+      );
+      await app.tap('Retour');
+      expect(find.text('Étape 03 · Nom'), findsOneWidget);
+      expect(app.input.controller.text, 'Mon serveur');
+
+      await app.tap(createSource);
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(
+        tester.widget<EditableText>(dialogEntry()).controller.text,
+        'Mon serveur',
+      );
+      expect(_dialogText('Choisir un logo'), findsOneWidget);
+      await app.tap('Annuler');
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.text('Étape 03 · Nom'), findsOneWidget);
+      expect(app.input.controller.text, 'Mon serveur');
+      expect(
+        (await tester.runAsync(() => app.store.listCustomSources()))!,
+        isEmpty,
+      );
+
+      await app.tap(createSource);
+      expect(find.byType(AlertDialog), findsOneWidget);
+      await app.tap('Choisir un logo');
+      await app.waitFor(find.text('Saisissez un nom de service.'));
+      await app.enter('debian');
+      await app.waitFor(find.text('Debian'));
+      await app.tap('Debian');
+      await tester.pumpAndSettle();
+      expect(_dialogText('Changer le logo'), findsOneWidget);
+      await app.tap('Créer');
+      await app.waitFor(find.text('Étape 03 · Montant'));
+      expect(app.input.focusNode.hasPrimaryFocus, isTrue);
+      expect(tester.testTextInput.isVisible, isTrue);
+      expect(find.byType(AlertDialog), findsNothing);
+
+      final saved = (await tester.runAsync(
+        () => app.store.listCustomSources(),
+      ))!;
+      expect(saved.map((source) => source.name), ['Mon serveur']);
+      expect(saved.single.logoId, 'debian-open-logo');
+      final beforeSave = (await tester.runAsync(
+        () => app.store.readMonth(DateTime(2026, 12)),
+      ))!;
+      expect(beforeSave.expenses, isEmpty);
+      expect(beforeSave.preorders, isEmpty);
+
+      await app.tap('Retour');
+      expect(find.text('Étape 02 · Service'), findsOneWidget);
+      await app.waitFor(find.text('Mon serveur'));
+      await _expectRenderedLogo(tester, _debianAsset);
+
+      await app.relaunch();
+      await app.tap('Ajouter une dépense');
+      await app.tap('Abonnement');
+      await app.waitFor(find.text('Mon serveur'));
+      await _expectRenderedLogo(tester, _debianAsset);
+      await app.tap('Mon serveur');
+      expect(find.text('Étape 03 · Montant'), findsOneWidget);
+    },
+    wrap: (child) => _withLogoAssets(child),
+  );
+
   _flowTest('manages sources from Settings and keeps labels after deletion', (
     app,
   ) async {
@@ -1156,10 +1356,9 @@ void main() {
     await app.tap('Paiement');
     await app.tap('Choisir une source');
     await app.waitFor(find.text('Fnac'));
-    for (final label in ['Netflix', 'Spotify', 'YouTube Premium']) {
+    for (final label in ['Autre', 'Netflix', 'Spotify', 'YouTube Premium']) {
       expect(find.text(label), findsOneWidget);
     }
-    expect(find.text('Autre'), findsNothing);
     await app.tap('Retour');
     expect(app.input.controller.text, isEmpty);
     expect(launcherFocused('Choisir une source'), isTrue);
@@ -1266,7 +1465,7 @@ void main() {
     await app.tap('Choisir une source');
     await app.waitFor(find.text('Netflix'));
     expect(find.text('Fnac'), findsNothing);
-    for (final label in ['Netflix', 'Spotify', 'YouTube Premium']) {
+    for (final label in ['Autre', 'Netflix', 'Spotify', 'YouTube Premium']) {
       expect(find.text(label), findsOneWidget);
     }
     await app.tap('Retour');
@@ -1295,6 +1494,855 @@ void main() {
     expect(find.text('Source'), findsNothing);
     await app.systemBack();
   });
+
+  for (final (width, height) in [(320.0, 640.0), (390.0, 844.0)]) {
+    const longName = 'Collection de disques et de bandes originales';
+    _flowTest(
+      'keeps manual entry first and source cards uniform at ${width.toInt()} px',
+      (app) async {
+        final tester = app.tester;
+        tester.view.physicalSize = Size(width, height);
+        await tester.pumpAndSettle();
+
+        Finder button(String label) => find.ancestor(
+          of: find.text(label),
+          matching: find.byType(OutlinedButton),
+        );
+
+        void expectOrder(List<String> labels) {
+          for (var index = 1; index < labels.length; index++) {
+            final previous = tester.getTopLeft(button(labels[index - 1]));
+            final current = tester.getTopLeft(button(labels[index]));
+            final sameRow = (previous.dy - current.dy).abs() < 1;
+            expect(
+              sameRow ? current.dx > previous.dx : current.dy > previous.dy,
+              isTrue,
+              reason: '${labels[index]} should follow ${labels[index - 1]}',
+            );
+          }
+        }
+
+        void expectUniformGrid(List<String> labels) {
+          final first = tester.getSize(button(labels.first));
+          for (final label in labels) {
+            final size = tester.getSize(button(label));
+            expect(size.width, first.width);
+            expect(size.height, first.height);
+            final rect = tester.getRect(button(label));
+            expect(rect.left, greaterThanOrEqualTo(0));
+            expect(rect.right, lessThanOrEqualTo(width));
+          }
+          expectOrder(labels);
+          final label = tester.widget<Text>(find.text(longName));
+          expect(label.maxLines, 2);
+          expect(label.overflow, TextOverflow.ellipsis);
+          expect(tester.getSemantics(find.text(longName)).label, longName);
+          expect(tester.takeException(), isNull);
+        }
+
+        await app.tap('Ajouter une dépense');
+        await app.tap('Abonnement');
+        await app.waitFor(find.text('Serveur maison'));
+        await _expectRenderedLogo(tester, _debianAsset);
+        expectUniformGrid([
+          'Autre',
+          'Album photo',
+          longName,
+          'Serveur maison',
+          'Netflix',
+          'Spotify',
+          'YouTube Premium',
+        ]);
+
+        await app.tap('Retour');
+        await app.tap('Retour');
+        await app.waitFor(find.text('Décembre 2026'));
+
+        await app.tap('Ajouter une dépense');
+        await app.tap('Paiement');
+        await app.tap('Choisir une source');
+        await app.waitFor(find.text('Serveur maison'));
+        await _expectRenderedLogo(tester, _debianAsset);
+        expectUniformGrid([
+          'Autre',
+          'Album photo',
+          longName,
+          'Serveur maison',
+          'Netflix',
+          'Spotify',
+          'YouTube Premium',
+        ]);
+      },
+      seed: (store) async {
+        await store.createSource('Serveur maison', logoId: 'debian-open-logo');
+        await store.createSource('Album photo');
+        await store.createSource(longName);
+      },
+      wrap: (child) => _withLogoAssets(child),
+    );
+  }
+
+  _flowTest(
+    'searches and assigns a source logo, then reuses it across relaunch',
+    (app) async {
+      final tester = app.tester;
+      const createSource = 'Créer une source';
+      const chooseLogo = 'Choisir un logo';
+      const changeLogo = 'Changer le logo';
+
+      await app.tap('Réglages');
+      await app.tap('Sources');
+      await app.waitFor(find.text('Aucune source personnalisée.'));
+      await tester.pumpAndSettle();
+
+      await app.tap(createSource);
+      await app.enter('Mon serveur');
+      await app.tap(chooseLogo);
+      await app.waitFor(find.text('Saisissez un nom de service.'));
+      expect(find.text('Debian'), findsNothing);
+      expect(find.text('Jellyfin'), findsNothing);
+      expect(app.input.controller.text, isEmpty);
+
+      await app.enter('jellyfin');
+      await app.waitFor(find.text('Jellyfin'));
+      expect(find.text('1 logo trouvé.'), findsOneWidget);
+      expect(
+        tester.getSemantics(find.text('1 logo trouvé.')).label,
+        '1 logo trouvé. Jellyfin.',
+      );
+      expect(
+        tester
+            .getSemantics(find.text('1 logo trouvé.'))
+            .flagsCollection
+            .isLiveRegion,
+        isTrue,
+      );
+      await _expectRenderedLogo(tester, _jellyfinAsset);
+
+      await app.tap('Crédits des logos');
+      await app.waitFor(find.byType(SelectableText));
+      final credits = tester
+          .widget<SelectableText>(find.byType(SelectableText))
+          .data!;
+      for (final notice in [
+        'Dashboard Icons',
+        'Debian Open Use Logo',
+        'CC BY-SA 3.0',
+        'Jellyfin',
+        'CC BY-SA 4.0',
+        'Apache License',
+      ]) {
+        expect(credits, contains(notice));
+      }
+      await app.tap('Retour');
+      await app.waitFor(find.text('Jellyfin'));
+      expect(app.input.controller.text, 'jellyfin');
+      expect(
+        FocusManager.instance.primaryFocus?.debugLabel,
+        'source-logo-query',
+      );
+
+      await app.enter('  dEBIAN  gnu/linux ');
+      await app.waitFor(find.text('Debian'));
+      expect(find.text('Jellyfin'), findsNothing);
+      expect(find.text('1 logo trouvé.'), findsOneWidget);
+      expect(
+        tester.getSemantics(find.text('1 logo trouvé.')).label,
+        '1 logo trouvé. Debian.',
+      );
+      await _expectRenderedLogo(tester, _debianAsset);
+
+      await app.tap('Debian');
+      await tester.pumpAndSettle();
+      expect(find.text(changeLogo), findsOneWidget);
+      expect(find.text('Retirer le logo'), findsOneWidget);
+      expect(app.input.controller.text, 'Mon serveur');
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'sources-logo');
+      await _expectRenderedLogo(tester, _debianAsset);
+      expect(
+        (await tester.runAsync(() => app.store.listCustomSources()))!,
+        isEmpty,
+      );
+
+      await app.tap('Créer');
+      await app.waitFor(find.text('Source créée.'));
+      await tester.pumpAndSettle();
+      await app.waitFor(find.text('Mon serveur'));
+      await _expectRenderedLogo(tester, _debianAsset);
+
+      await app.relaunch();
+      await app.waitFor(find.text('Décembre 2026'));
+      await app.tap('Réglages');
+      await app.tap('Sources');
+      await app.waitFor(find.text('Mon serveur'));
+      await _expectRenderedLogo(tester, _debianAsset);
+      expect(find.text('Modifier le logo'), findsOneWidget);
+
+      await app.tap('Retour');
+      await app.tap('Retour');
+      await app.waitFor(find.text('Décembre 2026'));
+
+      await app.tap('Ajouter une dépense');
+      await app.tap('Abonnement');
+      await app.waitFor(find.text('Mon serveur'));
+      await _expectRenderedLogo(tester, _debianAsset);
+      expect(find.text('Netflix'), findsOneWidget);
+      expect(find.byIcon(Icons.movie_outlined), findsOneWidget);
+      await app.tap('Retour');
+      await app.tap('Retour');
+      await app.waitFor(find.text('Décembre 2026'));
+
+      await app.tap('Ajouter une dépense');
+      await app.tap('Paiement');
+      await app.tap('Choisir une source');
+      await app.waitFor(find.text('Mon serveur'));
+      await _expectRenderedLogo(tester, _debianAsset);
+      await app.tap('Mon serveur');
+      await tester.pumpAndSettle();
+      await _expectRenderedLogo(tester, _debianAsset);
+      expect(app.input.controller.text, 'Mon serveur');
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'payment-source');
+
+      await app.enter('Serveur perso');
+      await app.tap('Suivant');
+      await app.enter('9');
+      await app.tap('Suivant');
+      await app.tap('Une seule fois');
+      expect(find.text('Source'), findsOneWidget);
+      await app.save();
+      await app.waitFor(find.text('Serveur perso'));
+      app.expectFold('9,00\u00a0€');
+      await app.tap('Serveur perso');
+      expect(find.text('Source'), findsOneWidget);
+      expect(find.text('Mon serveur'), findsOneWidget);
+      expect(find.byType(SourceLogoImage), findsNothing);
+      await app.systemBack();
+    },
+    wrap: (child) => _withLogoAssets(child),
+  );
+
+  _flowTest(
+    'edits, cancels, removes and reports a stale source logo',
+    (app) async {
+      final tester = app.tester;
+      const editLogo = 'Modifier le logo';
+      const chooseLogo = 'Choisir un logo';
+      const changeLogo = 'Changer le logo';
+      const removeLogo = 'Retirer le logo';
+      const savedLogo = 'Logo mis à jour.';
+
+      Future<String?> storedLogoId() async =>
+          (await tester.runAsync(() => app.store.listCustomSources()))!
+              .single
+              .logoId;
+
+      await app.tap('Réglages');
+      await app.tap('Sources');
+      await app.waitFor(find.text('Mon serveur'));
+      await _expectRenderedLogo(tester, _debianAsset);
+
+      await app.tap(editLogo);
+      await tester.pumpAndSettle();
+      expect(_dialogText(editLogo), findsOneWidget);
+      expect(_dialogText('Mon serveur'), findsOneWidget);
+      expect(_dialogText(changeLogo), findsOneWidget);
+      expect(_dialogText(removeLogo), findsOneWidget);
+      expect(
+        tester.widget<TextButton>(_dialogAction('Enregistrer')).onPressed,
+        isNull,
+      );
+      await _expectRenderedLogo(tester, _debianAsset, count: 2);
+
+      await app.tap(changeLogo);
+      await app.waitFor(find.text('Rechercher un logo'));
+      await app.tap('Retour');
+      await tester.pumpAndSettle();
+      expect(_dialogText(editLogo), findsOneWidget);
+      await _expectRenderedLogo(tester, _debianAsset, count: 2);
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'sources-logo');
+
+      await app.tap(changeLogo);
+      await app.waitFor(find.text('Rechercher un logo'));
+      await app.enter('jellyfin');
+      await app.waitFor(find.text('Jellyfin'));
+      await app.systemBack();
+      await tester.pumpAndSettle();
+      expect(_dialogText(editLogo), findsOneWidget);
+      await _expectRenderedLogo(tester, _debianAsset, count: 2);
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'sources-logo');
+
+      await app.tap(changeLogo);
+      await app.waitFor(find.text('Rechercher un logo'));
+      await app.enter('jellyfin');
+      await app.waitFor(find.text('Jellyfin'));
+      await app.tap('Jellyfin');
+      await tester.pumpAndSettle();
+      await _expectRenderedLogo(tester, _jellyfinAsset);
+      await app.tap('Annuler');
+      await tester.pumpAndSettle();
+      await _expectRenderedLogo(tester, _debianAsset);
+      expect(await storedLogoId(), 'debian-open-logo');
+      expect(
+        FocusManager.instance.primaryFocus?.debugLabel,
+        'sources-edit-logo',
+      );
+
+      await app.tap(editLogo);
+      await app.tap(changeLogo);
+      await app.waitFor(find.text('Rechercher un logo'));
+      await app.enter('jellyfin');
+      await app.waitFor(find.text('Jellyfin'));
+      await app.tap('Jellyfin');
+      await tester.pumpAndSettle();
+      await _expectRenderedLogo(tester, _jellyfinAsset);
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'sources-logo');
+      await app.tap('Enregistrer');
+      await app.waitForGone(find.byType(AlertDialog));
+      await tester.pumpAndSettle();
+      expect(find.text(savedLogo), findsOneWidget);
+      await app.waitFor(find.text(editLogo));
+      await _expectRenderedLogo(tester, _jellyfinAsset);
+      expect(await storedLogoId(), 'jellyfin-mark');
+
+      await app.relaunch();
+      await app.waitFor(find.text('Décembre 2026'));
+      await app.tap('Réglages');
+      await app.tap('Sources');
+      await app.waitFor(find.text('Mon serveur'));
+      await _expectRenderedLogo(tester, _jellyfinAsset);
+      expect(find.byType(SourceLogoImage), findsOneWidget);
+
+      await app.tap(editLogo);
+      await app.tap(removeLogo);
+      await tester.pumpAndSettle();
+      expect(_dialogText(chooseLogo), findsOneWidget);
+      expect(_dialogText(changeLogo), findsNothing);
+      expect(_dialogText(removeLogo), findsNothing);
+      await app.tap('Enregistrer');
+      await app.waitForGone(find.byType(AlertDialog));
+      await tester.pumpAndSettle();
+      expect(find.text(savedLogo), findsOneWidget);
+      await app.waitFor(find.text(editLogo));
+      await _expectRenderedLogo(tester, _jellyfinAsset, count: 0);
+      expect(find.byType(SourceLogoImage), findsNothing);
+      expect(await storedLogoId(), isNull);
+
+      await app.tap(editLogo);
+      await app.tap(chooseLogo);
+      await app.waitFor(find.text('Rechercher un logo'));
+      await app.enter('debian');
+      await app.waitFor(find.text('Debian'));
+      await app.tap('Debian');
+      await tester.pumpAndSettle();
+      await app.execute(
+        "DELETE FROM expense_sources WHERE name = 'Mon serveur'",
+      );
+      await app.tap('Enregistrer');
+      await app.waitFor(find.text('Cette source n’est plus disponible.'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      await app.waitFor(find.text('Aucune source personnalisée.'));
+      expect(find.text(editLogo), findsNothing);
+    },
+    seed: (store) async {
+      await store.createSource('Mon serveur', logoId: 'debian-open-logo');
+    },
+    wrap: (child) => _withLogoAssets(child),
+  );
+
+  for (final mode in [_CatalogMode.missing, _CatalogMode.malformed]) {
+    _flowTest(
+      'keeps sources usable when the logo catalog is ${mode.name}',
+      (app) async {
+        final tester = app.tester;
+        const failure =
+            'Impossible de charger les logos. Vous pouvez enregistrer la source sans logo.';
+
+        await app.tap('Réglages');
+        await app.tap('Sources');
+        await app.waitFor(find.text('Mon serveur'));
+        await _expectRenderedLogo(tester, _debianAsset);
+
+        await app.tap('Modifier le logo');
+        await app.tap('Changer le logo');
+        await app.waitFor(find.text(failure));
+        expect(find.text('Debian'), findsNothing);
+        expect(find.text('Jellyfin'), findsNothing);
+        await app.tap('Retour');
+        await tester.pumpAndSettle();
+        expect(_dialogText('Modifier le logo'), findsOneWidget);
+        await _expectRenderedLogo(tester, _debianAsset, count: 2);
+        await app.tap('Annuler');
+        await tester.pumpAndSettle();
+
+        await app.tap('Créer une source');
+        await app.enter('Sans logo');
+        await app.tap('Choisir un logo');
+        await app.waitFor(find.text(failure));
+        await app.tap('Crédits des logos');
+        await app.waitFor(find.byType(SelectableText));
+        expect(
+          tester.widget<SelectableText>(find.byType(SelectableText)).data,
+          contains('Dashboard Icons'),
+        );
+        await app.tap('Retour');
+        await app.waitFor(find.text('Rechercher un logo'));
+        await app.tap('Retour');
+        await tester.pumpAndSettle();
+        expect(app.input.controller.text, 'Sans logo');
+        await app.tap('Créer');
+        await app.waitFor(find.text('Source créée.'));
+        final sources = (await tester.runAsync(
+          () => app.store.listCustomSources(),
+        ))!;
+        expect(
+          sources.where((source) => source.name == 'Sans logo').single.logoId,
+          isNull,
+        );
+        expect(
+          sources.where((source) => source.name == 'Mon serveur').single.logoId,
+          'debian-open-logo',
+        );
+      },
+      wrap: (child) => _withLogoAssets(child, mode: mode),
+      seed: (store) async {
+        await store.createSource('Mon serveur', logoId: 'debian-open-logo');
+      },
+    );
+  }
+
+  _flowTest('shows the logo prompt and a no-result message without a logo', (
+    app,
+  ) async {
+    final tester = app.tester;
+    await app.tap('Réglages');
+    await app.tap('Sources');
+    await app.waitFor(find.text('Aucune source personnalisée.'));
+    await tester.pumpAndSettle();
+
+    await app.tap('Créer une source');
+    await app.enter('Serveur local');
+    await app.tap('Choisir un logo');
+    await app.waitFor(find.text('Saisissez un nom de service.'));
+    expect(find.text('Debian'), findsNothing);
+    expect(find.text('Jellyfin'), findsNothing);
+
+    await app.enter('aucun-logo-zqv');
+    await app.waitFor(find.text('Aucun logo trouvé.'));
+    expect(find.text('Debian'), findsNothing);
+
+    await app.tap('Retour');
+    await tester.pumpAndSettle();
+    expect(_dialogText('Choisir un logo'), findsOneWidget);
+    await app.tap('Créer');
+    await app.waitFor(find.text('Source créée.'));
+    await tester.pumpAndSettle();
+    await app.waitFor(find.text('Serveur local'));
+    expect(find.byType(SourceLogoImage), findsNothing);
+    final sources = (await tester.runAsync(
+      () => app.store.listCustomSources(),
+    ))!;
+    expect(sources.single.name, 'Serveur local');
+    expect(sources.single.logoId, isNull);
+  }, wrap: (child) => _withLogoAssets(child));
+
+  _flowTest(
+    'shows a source with an unknown logo as text only',
+    (app) async {
+      await app.tap('Réglages');
+      await app.tap('Sources');
+      await app.waitFor(find.text('Ancien logo'));
+      expect(find.byType(SourceLogoImage), findsNothing);
+      expect(find.text('Modifier le logo'), findsOneWidget);
+
+      await app.tap('Retour');
+      await app.tap('Retour');
+      await app.waitFor(find.text('Décembre 2026'));
+      await app.tap('Ajouter une dépense');
+      await app.tap('Paiement');
+      await app.tap('Choisir une source');
+      await app.waitFor(find.text('Ancien logo'));
+      expect(find.byType(SourceLogoImage), findsNothing);
+      await app.tap('Ancien logo');
+      expect(app.input.controller.text, 'Ancien logo');
+    },
+    seed: (store) async {
+      await store.createSource('Ancien logo', logoId: 'legacy-mark');
+    },
+  );
+
+  final onlineTransport = _FakeDashboardIcons();
+  _flowTest(
+    'previews online logos before selection and keeps the image offline',
+    (app) async {
+      final tester = app.tester;
+      final transport = onlineTransport;
+      final imageBytes = transport.imageBytes;
+
+      await app.tap('Réglages');
+      await app.tap('Sources');
+      await app.waitFor(find.text('Aucune source personnalisée.'));
+      await tester.pumpAndSettle();
+
+      await app.tap('Créer une source');
+      await app.enter('Mon serveur');
+      await app.tap('Choisir un logo');
+      await app.waitFor(find.text('Saisissez un nom de service.'));
+      expect(transport.requests, [_indexUri]);
+      expect(find.text('Sonarr'), findsNothing);
+
+      await app.enter('sonarr');
+      await app.waitFor(find.text('Sonarr'));
+      expect(transport.requests, [_indexUri]);
+      await app.enter('  tv-manager ');
+      await app.waitFor(find.text('Sonarr'));
+      expect(transport.requests, [_indexUri]);
+      final sonarrRow = find.ancestor(
+        of: find.text('Sonarr'),
+        matching: find.byType(OutlinedButton),
+      );
+      final restingHeight = tester.getSize(sonarrRow).height;
+      expect(restingHeight, greaterThanOrEqualTo(92));
+
+      await _pumpOnlineLogo(tester);
+      expect(transport.requests, [_indexUri, _logoUri('sonarr')]);
+      await _expectRowMemoryLogo(tester, 'Sonarr', imageBytes);
+      expect(tester.getSize(sonarrRow).height, restingHeight);
+      expect(find.text('Changer le logo'), findsNothing);
+
+      await app.press('Sonarr');
+      await app.waitFor(find.text('Changer le logo'));
+      await tester.pumpAndSettle();
+      await _expectRenderedMemoryLogo(tester, imageBytes);
+      expect(transport.requests, [_indexUri, _logoUri('sonarr')]);
+      expect(app.input.controller.text, 'Mon serveur');
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'sources-logo');
+      expect(
+        (await tester.runAsync(() => app.store.listCustomSources()))!,
+        isEmpty,
+      );
+
+      await app.tap('Créer');
+      await app.waitFor(find.text('Source créée.'));
+      await app.waitFor(find.text('Mon serveur'));
+      await _expectRenderedMemoryLogo(tester, imageBytes);
+      expect(
+        await tester.runAsync(
+          () => app.store.loadSourceLogo('dashboard-icons:sonarr'),
+        ),
+        orderedEquals(imageBytes),
+      );
+
+      await app.tap('Créer une source');
+      await app.enter('Autre serveur');
+      await app.tap('Choisir un logo');
+      await app.waitFor(find.text('Saisissez un nom de service.'));
+      await app.enter('sonarr');
+      await app.waitFor(find.text('Sonarr'));
+      await _pumpOnlineLogo(tester);
+      await _expectRowMemoryLogo(tester, 'Sonarr', imageBytes);
+      expect(transport.requests, [_indexUri, _logoUri('sonarr'), _indexUri]);
+      await app.press('Sonarr');
+      await app.waitFor(find.text('Changer le logo'));
+      await tester.pumpAndSettle();
+      await _expectRenderedMemoryLogo(tester, imageBytes, count: 2);
+      expect(transport.requests, [_indexUri, _logoUri('sonarr'), _indexUri]);
+      await app.tap('Annuler');
+
+      var offlineRequests = 0;
+      app.dashboardIconsClient = DashboardIconsClient(
+        fetch: (uri, limit) async {
+          offlineRequests++;
+          throw const SocketException('offline');
+        },
+      );
+      await app.relaunch();
+      await app.waitFor(find.text('Décembre 2026'));
+      await app.tap('Réglages');
+      await app.tap('Sources');
+      await app.waitFor(find.text('Mon serveur'));
+      await _expectRenderedMemoryLogo(tester, imageBytes);
+      expect(offlineRequests, 0);
+
+      await app.tap('Retour');
+      await app.tap('Retour');
+      await app.waitFor(find.text('Décembre 2026'));
+      await app.tap('Ajouter une dépense');
+      await app.tap('Abonnement');
+      await app.waitFor(find.text('Mon serveur'));
+      await _expectRenderedMemoryLogo(tester, imageBytes);
+      expect(find.byIcon(Icons.movie_outlined), findsOneWidget);
+      await app.tap('Retour');
+      await app.tap('Retour');
+      await app.waitFor(find.text('Décembre 2026'));
+
+      await app.tap('Ajouter une dépense');
+      await app.tap('Paiement');
+      await app.tap('Choisir une source');
+      await app.waitFor(find.text('Mon serveur'));
+      await _expectRenderedMemoryLogo(tester, imageBytes);
+      await app.tap('Mon serveur');
+      await tester.pumpAndSettle();
+      await _expectRenderedMemoryLogo(tester, imageBytes);
+      expect(app.input.controller.text, 'Mon serveur');
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'payment-source');
+    },
+    wrap: (child) => _withLogoAssets(child),
+    dashboardIconsClient: onlineTransport.client,
+  );
+
+  final retryTransport = _FakeDashboardIcons()..imageFailures = 1;
+  _flowTest(
+    'retries a failed online logo download and can save without one',
+    (app) async {
+      final tester = app.tester;
+      final transport = retryTransport;
+      const failure =
+          'Impossible de télécharger le logo. Vous pouvez enregistrer la source sans logo.';
+
+      await app.tap('Réglages');
+      await app.tap('Sources');
+      await app.waitFor(find.text('Aucune source personnalisée.'));
+      await tester.pumpAndSettle();
+
+      await app.tap('Créer une source');
+      await app.enter('Serveur retry');
+      await app.tap('Choisir un logo');
+      await app.waitFor(find.text('Saisissez un nom de service.'));
+      await app.enter('sonarr');
+      await app.waitFor(find.text('Sonarr'));
+      final sonarrRow = find.ancestor(
+        of: find.text('Sonarr'),
+        matching: find.byType(OutlinedButton),
+      );
+      final restingHeight = tester.getSize(sonarrRow).height;
+      await _pumpOnlineLogo(tester);
+      expect(transport.requests, [_indexUri, _logoUri('sonarr')]);
+      expect(find.text('Sonarr'), findsOneWidget);
+      expect(find.text(failure), findsNothing);
+      expect(_memoryLogo(transport.imageBytes), findsNothing);
+      expect(tester.getSize(sonarrRow).height, restingHeight);
+      expect(tester.widget<OutlinedButton>(sonarrRow).onPressed, isNotNull);
+
+      await app.press('Sonarr');
+      await app.waitFor(find.text('Changer le logo'));
+      await tester.pumpAndSettle();
+      await _expectRenderedMemoryLogo(tester, transport.imageBytes);
+      expect(transport.requests, [
+        _indexUri,
+        _logoUri('sonarr'),
+        _logoUri('sonarr'),
+      ]);
+      await app.tap('Créer');
+      await app.waitFor(find.text('Source créée.'));
+      await app.waitFor(find.text('Serveur retry'));
+      await _expectRenderedMemoryLogo(tester, transport.imageBytes);
+
+      transport.failImages = true;
+      await app.tap('Créer une source');
+      await app.enter('Sans logo');
+      await app.tap('Choisir un logo');
+      await app.waitFor(find.text('Saisissez un nom de service.'));
+      await app.enter('immich');
+      await app.waitFor(find.text('Immich'));
+      await _pumpOnlineLogo(tester);
+      expect(transport.requests.last, _logoUri('immich'));
+      expect(find.text('Immich'), findsOneWidget);
+      expect(find.text(failure), findsNothing);
+      await app.press('Immich');
+      await app.waitFor(find.text(failure));
+      expect(transport.requests.last, _logoUri('immich'));
+      await app.tap('Retour');
+      await tester.pumpAndSettle();
+      expect(app.input.controller.text, 'Sans logo');
+      expect(_dialogText('Choisir un logo'), findsOneWidget);
+      await app.tap('Créer');
+      await app.waitFor(find.text('Source créée.'));
+      await app.waitFor(find.text('Sans logo'));
+      final sources = (await tester.runAsync(
+        () => app.store.listCustomSources(),
+      ))!;
+      expect(
+        sources.where((source) => source.name == 'Sans logo').single.logoId,
+        isNull,
+      );
+      expect(
+        sources.where((source) => source.name == 'Serveur retry').single.logoId,
+        'dashboard-icons:sonarr',
+      );
+    },
+    wrap: (child) => _withLogoAssets(child),
+    dashboardIconsClient: retryTransport.client,
+  );
+
+  final creditsTransport = _FakeDashboardIcons()..imageGate = Completer<void>();
+  _flowTest(
+    'keeps credits current while a logo downloads, then hands off once',
+    (app) async {
+      final tester = app.tester;
+      final transport = creditsTransport;
+
+      await app.tap('Réglages');
+      await app.tap('Sources');
+      await app.waitFor(find.text('Aucune source personnalisée.'));
+      await tester.pumpAndSettle();
+
+      await app.tap('Créer une source');
+      await app.enter('Mon serveur');
+      await app.tap('Choisir un logo');
+      await app.waitFor(find.text('Saisissez un nom de service.'));
+      await app.enter('sonarr');
+      await app.waitFor(find.text('Sonarr'));
+      expect(transport.requests, [_indexUri]);
+
+      await app.press('Sonarr');
+      await tester.pump();
+      expect(find.text('Téléchargement du logo…'), findsOneWidget);
+      for (var step = 0; step < 3; step++) {
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+      }
+      expect(transport.requests, [_indexUri, _logoUri('sonarr')]);
+
+      await app.press('Crédits des logos');
+      await app.waitFor(find.byType(SelectableText));
+      final credits = tester
+          .widget<SelectableText>(find.byType(SelectableText))
+          .data!;
+      expect(credits, contains('Dashboard Icons'));
+
+      transport.imageGate!.complete();
+      for (var frame = 0; frame < 60; frame++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(find.byType(SelectableText), findsOneWidget);
+      expect(
+        tester.widget<SelectableText>(find.byType(SelectableText)).data,
+        credits,
+      );
+      expect(find.text('Changer le logo'), findsNothing);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(
+        (await tester.runAsync(() => app.store.listCustomSources()))!,
+        isEmpty,
+      );
+
+      await app.tap('Retour');
+      await tester.pump();
+      await app.waitFor(find.text('Changer le logo'));
+      await tester.pumpAndSettle();
+      await _expectRenderedMemoryLogo(tester, transport.imageBytes);
+      expect(find.text('Changer le logo'), findsOneWidget);
+      expect(find.text('Choisir un logo'), findsNothing);
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(app.input.controller.text, 'Mon serveur');
+      expect(
+        (await tester.runAsync(() => app.store.listCustomSources()))!,
+        isEmpty,
+      );
+    },
+    wrap: (child) => _withLogoAssets(child),
+    dashboardIconsClient: creditsTransport.client,
+  );
+
+  final idleTransport = _FakeDashboardIcons();
+  _flowTest(
+    'does not fetch logo images for blank or nonmatching queries',
+    (app) async {
+      final tester = app.tester;
+      final transport = idleTransport;
+
+      await app.tap('Réglages');
+      await app.tap('Sources');
+      await app.waitFor(find.text('Aucune source personnalisée.'));
+      await tester.pumpAndSettle();
+      await app.tap('Créer une source');
+      await app.enter('Service sans logo');
+      await app.tap('Choisir un logo');
+      await app.waitFor(find.text('Saisissez un nom de service.'));
+      await _pumpOnlineLogo(tester);
+      expect(transport.requests, [_indexUri]);
+
+      await app.enter('aucun-logo-zqv');
+      await app.waitFor(find.text('Aucun logo trouvé.'));
+      await _pumpOnlineLogo(tester);
+      expect(transport.requests, [_indexUri]);
+
+      await app.enter('');
+      await app.waitFor(find.text('Saisissez un nom de service.'));
+      await _pumpOnlineLogo(tester);
+      expect(transport.requests, [_indexUri]);
+
+      await app.tap('Retour');
+      await tester.pumpAndSettle();
+      await app.tap('Annuler');
+    },
+    wrap: (child) => _withLogoAssets(child),
+    dashboardIconsClient: idleTransport.client,
+  );
+
+  final manyTransport = _FakeDashboardIcons.many(20);
+  _flowTest(
+    'starts offscreen logo previews only when they scroll into view',
+    (app) async {
+      final tester = app.tester;
+      final transport = manyTransport;
+
+      await app.tap('Réglages');
+      await app.tap('Sources');
+      await app.waitFor(find.text('Aucune source personnalisée.'));
+      await tester.pumpAndSettle();
+      await app.tap('Créer une source');
+      await app.enter('Serveur distant');
+      await app.tap('Choisir un logo');
+      await app.waitFor(find.text('Saisissez un nom de service.'));
+      await app.enter('serveur');
+      await app.waitFor(find.text('Serveur 01'));
+
+      expect(find.text('Serveur 20'), findsNothing);
+      await _pumpOnlineLogo(tester);
+      expect(find.text('Serveur 20'), findsNothing);
+      expect(transport.requests, isNot(contains(_logoUri('serveur-20'))));
+      final initialImages = transport.requests.where(
+        (uri) => uri.path.endsWith('.png'),
+      );
+      expect(initialImages, isNotEmpty);
+      expect(initialImages.length, lessThan(20));
+      await _expectRowMemoryLogo(tester, 'Serveur 01', transport.imageBytes);
+
+      final list = find.byType(CustomScrollView);
+      expect(list, findsOneWidget);
+      final scrollable = find
+          .descendant(of: list, matching: find.byType(Scrollable))
+          .first;
+      await tester.scrollUntilVisible(
+        find.text('Serveur 20'),
+        240,
+        scrollable: scrollable,
+      );
+      for (
+        var frame = 0;
+        frame < 180 && !transport.requests.contains(_logoUri('serveur-20'));
+        frame++
+      ) {
+        await tester.pump(const Duration(milliseconds: 16));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 1)),
+        );
+      }
+      expect(transport.requests, contains(_logoUri('serveur-20')));
+      await _expectRowMemoryLogo(tester, 'Serveur 20', transport.imageBytes);
+
+      await app.tap('Retour');
+      await tester.pumpAndSettle();
+      await app.tap('Annuler');
+    },
+    wrap: (child) => _withLogoAssets(child),
+    dashboardIconsClient: manyTransport.client,
+  );
 
   _flowTest(
     'saves a known monthly subscription due this month and reopens it',
@@ -1991,19 +3039,13 @@ void main() {
       await tester.pump();
       expect(_checkedState(tester, 'Sombre'), CheckedState.isTrue);
       expect(_visiblePaper(tester), HaloColors.dark.paper);
-      expect(
-        Focus.of(tester.element(sombre)).hasPrimaryFocus,
-        isTrue,
-      );
+      expect(Focus.of(tester.element(sombre)).hasPrimaryFocus, isTrue);
 
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
       await tester.pump();
       expect(_checkedState(tester, 'Sombre'), CheckedState.isTrue);
       expect(_checkedState(tester, 'Système'), CheckedState.isFalse);
-      expect(
-        Focus.of(tester.element(sombre)).hasPrimaryFocus,
-        isTrue,
-      );
+      expect(Focus.of(tester.element(sombre)).hasPrimaryFocus, isTrue);
 
       await app.tap('Retour');
       expect(find.text('Préférences'), findsOneWidget);
@@ -2144,12 +3186,195 @@ Future<void> _seedDecemberPayments(PaymentStore store) async {
   );
 }
 
+enum _CatalogMode { real, missing, malformed }
+
+class _LogoAssets extends AssetBundle {
+  _LogoAssets({this.mode = _CatalogMode.real});
+
+  static const String _catalog = 'assets/source_logos/catalog.json';
+  static const String _root = 'assets/source_logos/';
+
+  final _CatalogMode mode;
+
+  String _catalogText() => switch (mode) {
+    _CatalogMode.real => utf8.decode(_read(_catalog)),
+    _CatalogMode.malformed => '{"entries": []}',
+    _CatalogMode.missing => throw FlutterError('Missing logo catalog.'),
+  };
+
+  @override
+  Future<ByteData> load(String key) async {
+    if (key == _catalog) {
+      return ByteData.sublistView(
+        Uint8List.fromList(utf8.encode(_catalogText())),
+      );
+    }
+    if (!key.startsWith(_root)) return rootBundle.load(key);
+    return ByteData.sublistView(_read(key));
+  }
+
+  @override
+  Future<String> loadString(String key, {bool cache = true}) async {
+    if (key == _catalog) return _catalogText();
+    if (!key.startsWith(_root)) return rootBundle.loadString(key, cache: cache);
+    return utf8.decode(_read(key));
+  }
+
+  Uint8List _read(String key) =>
+      File('${Directory.current.path}/$key').readAsBytesSync();
+}
+
+Widget _withLogoAssets(Widget child, {_CatalogMode mode = _CatalogMode.real}) =>
+    DefaultAssetBundle(
+      bundle: _LogoAssets(mode: mode),
+      child: child,
+    );
+
+const _dashboardRoot =
+    'https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons';
+final _indexUri = Uri.parse('$_dashboardRoot/metadata.json');
+
+Uri _logoUri(String slug) => Uri.parse('$_dashboardRoot/png/$slug.png');
+
+class _FakeDashboardIcons {
+  _FakeDashboardIcons({Map<String, Map<String, Object?>>? rows})
+    : _rows = rows ?? _defaultRows,
+      metadata = Uint8List.fromList(
+        utf8.encode(jsonEncode(rows ?? _defaultRows)),
+      );
+
+  factory _FakeDashboardIcons.many(int count) => _FakeDashboardIcons(
+    rows: {
+      for (var index = 1; index <= count; index++)
+        'serveur-${index.toString().padLeft(2, '0')}': {
+          'name': 'Serveur ${index.toString().padLeft(2, '0')}',
+        },
+    },
+  );
+
+  static const _defaultRows = <String, Map<String, Object?>>{
+    'sonarr': {
+      'aliases': ['TV Manager'],
+    },
+    'immich': {
+      'aliases': ['Photos'],
+    },
+  };
+
+  final Map<String, Map<String, Object?>> _rows;
+  final Uint8List metadata;
+  final List<Uri> requests = [];
+  bool failImages = false;
+  int imageFailures = 0;
+  Completer<void>? imageGate;
+
+  Uint8List get imageBytes =>
+      File('${Directory.current.path}/assets/source_logos/jellyfin-mark.png')
+          .readAsBytesSync();
+
+  DashboardIconsClient get client => DashboardIconsClient(fetch: _fetch);
+
+  Future<Uint8List> _fetch(Uri uri, int limit) async {
+    requests.add(uri);
+    if (uri == _indexUri) return metadata;
+    for (final slug in _rows.keys) {
+      if (uri != _logoUri(slug)) continue;
+      if (failImages || imageFailures > 0) {
+        if (imageFailures > 0) imageFailures--;
+        throw Exception('Dashboard Icons offline.');
+      }
+      await imageGate?.future;
+      return imageBytes;
+    }
+    throw StateError('Unexpected Dashboard Icons request: $uri');
+  }
+}
+
+Finder _memoryLogo(Uint8List bytes) => find.byWidgetPredicate((widget) {
+  if (widget is! Image) return false;
+  final provider = widget.image;
+  final inner = provider is ResizeImage ? provider.imageProvider : provider;
+  return inner is MemoryImage && _sameBytes(inner.bytes, bytes);
+});
+
+bool _sameBytes(Uint8List a, Uint8List b) {
+  if (a.length != b.length) return false;
+  for (var index = 0; index < a.length; index++) {
+    if (a[index] != b[index]) return false;
+  }
+  return true;
+}
+
+Future<void> _expectRenderedMemoryLogo(
+  WidgetTester tester,
+  Uint8List bytes, {
+  int count = 1,
+}) async {
+  final previews = _memoryLogo(bytes);
+  expect(previews, findsNWidgets(count));
+  if (count == 0) return;
+  for (var attempt = 0; attempt < 100; attempt++) {
+    final rawImages = tester
+        .widgetList<RawImage>(
+          find.descendant(of: previews, matching: find.byType(RawImage)),
+        )
+        .toList();
+    if (rawImages.length == count &&
+        rawImages.every((image) => image.image != null)) {
+      return;
+    }
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 20)),
+    );
+    await tester.pump();
+  }
+  fail('Online logo preview never decoded.');
+}
+
+Future<void> _expectRowMemoryLogo(
+  WidgetTester tester,
+  String label,
+  Uint8List bytes,
+) async {
+  for (var attempt = 0; attempt < 100; attempt++) {
+    final choice = find.ancestor(
+      of: find.text(label),
+      matching: find.byType(PaymentChoice),
+    );
+    final image = find.descendant(of: choice, matching: _memoryLogo(bytes));
+    if (image.evaluate().length == 1) {
+      final rawImages = tester
+          .widgetList<RawImage>(
+            find.descendant(of: image, matching: find.byType(RawImage)),
+          )
+          .toList();
+      if (rawImages.length == 1 && rawImages.single.image != null) return;
+    }
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 20)),
+    );
+    await tester.pump();
+  }
+  fail('Row preview $label never decoded.');
+}
+
+Future<void> _pumpOnlineLogo(WidgetTester tester) async {
+  for (var frame = 0; frame < 24; frame++) {
+    await tester.pump(const Duration(milliseconds: 16));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 1)),
+    );
+  }
+}
+
 void _flowTest(
   String description,
   Future<void> Function(_Flow app) body, {
   Brightness brightness = Brightness.light,
   DateTime Function()? initialNow,
   Future<void> Function(PaymentStore)? seed,
+  Widget Function(Widget child)? wrap,
+  DashboardIconsClient? dashboardIconsClient,
 }) {
   testWidgets(description, (tester) async {
     tester.view.devicePixelRatio = 1;
@@ -2177,6 +3402,8 @@ void _flowTest(
         path,
         store,
         initialNow?.call() ?? DateTime(2026, 12, 12),
+        wrap: wrap,
+        dashboardIconsClient: dashboardIconsClient,
       );
     }))!;
     try {
@@ -2193,13 +3420,23 @@ void _flowTest(
 }
 
 class _Flow {
-  _Flow(this.tester, this.directory, this.path, this.store, this.now);
+  _Flow(
+    this.tester,
+    this.directory,
+    this.path,
+    this.store,
+    this.now, {
+    this.wrap,
+    this.dashboardIconsClient,
+  });
 
   final WidgetTester tester;
   final Directory directory;
   final String path;
   PaymentStore store;
   DateTime now;
+  final Widget Function(Widget child)? wrap;
+  DashboardIconsClient? dashboardIconsClient;
 
   Finder get _entry => find.byType(EditableText);
   EditableText get input => tester.widget<EditableText>(_entry);
@@ -2215,9 +3452,12 @@ class _Flow {
   );
 
   Future<void> launch() async {
-    await tester.pumpWidget(
-      MainApp(openStore: () async => store, now: () => now),
+    final root = MainApp(
+      openStore: () async => store,
+      now: () => now,
+      dashboardIconsClient: dashboardIconsClient,
     );
+    await tester.pumpWidget(wrap?.call(root) ?? root);
     await waitFor(find.text('Dépenses'));
     await tester.pumpAndSettle();
   }
@@ -2238,6 +3478,14 @@ class _Flow {
       await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     }
     expect(finder, findsOneWidget);
+  }
+
+  Future<void> waitForGone(Finder finder) async {
+    for (var frame = 0; frame < 60 && finder.evaluate().isNotEmpty; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    }
+    expect(finder, findsNothing);
   }
 
   Future<void> tap(String label) async {
