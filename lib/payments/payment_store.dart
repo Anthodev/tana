@@ -17,7 +17,7 @@ class PaymentStore {
   static const String _appearanceTable = 'appearance_preferences';
   static const String _sourcesTable = 'expense_sources';
   static const String _sourceLogosTable = 'selected_source_logos';
-  static const int _schemaVersion = 7;
+  static const int _schemaVersion = 8;
 
   final Database _database;
 
@@ -51,6 +51,7 @@ CREATE TABLE payments(
           await _createExpenseSources(database);
           await _addSourceLogo(database);
           await _createSelectedSourceLogos(database);
+          await _addSourceFavorite(database);
         },
         onUpgrade: (database, oldVersion, newVersion) async {
           if (oldVersion < 2) await _createRecurringCharges(database);
@@ -65,6 +66,7 @@ CREATE TABLE payments(
           if (oldVersion < 5) await _createExpenseSources(database);
           if (oldVersion < 6) await _addSourceLogo(database);
           if (oldVersion < 7) await _createSelectedSourceLogos(database);
+          if (oldVersion < 8) await _addSourceFavorite(database);
         },
       ),
     );
@@ -181,22 +183,46 @@ END
 ''');
   }
 
-  Future<List<ExpenseSource>> listCustomSources() async {
+  static Future<void> _addSourceFavorite(Database database) async {
+    await database.execute(
+      'ALTER TABLE $_sourcesTable ADD COLUMN is_favorite INTEGER NOT NULL '
+      'DEFAULT 0 CHECK(is_favorite IN (0, 1))',
+    );
+  }
+
+  Future<List<ExpenseSource>> listSources() async {
     final rows = await _database.query(
       _sourcesTable,
-      columns: const <String>['id', 'name', 'is_builtin', 'logo_id'],
-      where: 'is_builtin = 0',
-      orderBy: 'name_key, id',
+      columns: const <String>[
+        'id',
+        'name',
+        'is_builtin',
+        'logo_id',
+        'is_favorite',
+      ],
+      orderBy: 'is_favorite DESC, is_builtin, '
+          'CASE WHEN is_builtin = 0 THEN name_key END, id',
     );
     return <ExpenseSource>[
       for (final row in rows)
         ExpenseSource(
           id: row['id'] as int,
           name: row['name'] as String,
-          isBuiltIn: false,
+          isBuiltIn: row['is_builtin'] == 1,
           logoId: row['logo_id'] as String?,
+          isFavorite: row['is_favorite'] == 1,
         ),
     ];
+  }
+
+  Future<bool> setSourceFavorite(int id, {required bool isFavorite}) async {
+    final updated = await _database.update(
+      _sourcesTable,
+      <String, Object?>{'is_favorite': isFavorite ? 1 : 0},
+      where: 'id = ?',
+      whereArgs: <Object?>[id],
+    );
+    return updated > 0;
   }
 
   Future<ExpenseSource> createSource(

@@ -12,6 +12,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:tana/main.dart';
 import 'package:tana/halo/halo.dart';
 import 'package:tana/payments/dashboard_icons.dart';
+import 'package:tana/payments/expense_source.dart';
 import 'package:tana/payments/payment_format.dart';
 import 'package:tana/payments/payment_page_parts.dart';
 import 'package:tana/payments/payment_store.dart';
@@ -1027,6 +1028,7 @@ void main() {
       await app.tap('Paiement');
       expect(app.input.focusNode.hasPrimaryFocus, isTrue);
       await app.tap(chooseSource);
+      await app.waitFor(find.text('Netflix'));
       expect(
         Focus.of(tester.element(find.text(chooseSource))).hasPrimaryFocus,
         isTrue,
@@ -1049,6 +1051,7 @@ void main() {
       expect(launcherFocused('Source : Fnac'), isTrue);
 
       await app.tap('Source : Fnac');
+      await app.waitFor(find.text('Spotify'));
       final selectSpotify = tester
           .widget<OutlinedButton>(
             find.widgetWithText(OutlinedButton, 'Spotify'),
@@ -1064,6 +1067,7 @@ void main() {
 
       await app.enter('Casque');
       await app.tap(chooseSource);
+      await app.waitFor(find.text('Netflix'));
       final staleSelection = tester
           .widget<OutlinedButton>(
             find.widgetWithText(OutlinedButton, 'Netflix'),
@@ -1075,6 +1079,7 @@ void main() {
       expect(app.input.controller.text, 'Casque');
       expect(launcherFocused(chooseSource), isTrue);
       await app.tap(chooseSource);
+      await app.waitFor(find.text('Netflix'));
       await app.tap('Netflix');
       expect(app.input.controller.text, 'Casque');
       await app.tap('Source : Netflix');
@@ -1209,7 +1214,7 @@ void main() {
       await app.tap('Suivant');
       expect(find.text('Étape 04 · Montant'), findsOneWidget);
       expect(
-        (await tester.runAsync(() => app.store.listCustomSources()))!,
+        (await tester.runAsync(() => _customSources(app.store)))!,
         isEmpty,
       );
       await app.tap('Retour');
@@ -1228,7 +1233,7 @@ void main() {
       expect(find.text('Étape 03 · Nom'), findsOneWidget);
       expect(app.input.controller.text, 'Mon serveur');
       expect(
-        (await tester.runAsync(() => app.store.listCustomSources()))!,
+        (await tester.runAsync(() => _customSources(app.store)))!,
         isEmpty,
       );
 
@@ -1247,9 +1252,7 @@ void main() {
       expect(tester.testTextInput.isVisible, isTrue);
       expect(find.byType(AlertDialog), findsNothing);
 
-      final saved = (await tester.runAsync(
-        () => app.store.listCustomSources(),
-      ))!;
+      final saved = (await tester.runAsync(() => _customSources(app.store)))!;
       expect(saved.map((source) => source.name), ['Mon serveur']);
       expect(saved.single.logoId, 'debian-open-logo');
       final beforeSave = (await tester.runAsync(
@@ -1343,7 +1346,7 @@ void main() {
     await app.tap('Annuler');
     expect(find.byType(AlertDialog), findsNothing);
     final afterFailure = (await tester.runAsync(
-      () => app.store.listCustomSources(),
+      () => _customSources(app.store),
     ))!;
     expect(afterFailure.map((source) => source.name), ['Fnac']);
 
@@ -1443,7 +1446,7 @@ void main() {
     await app.tap('Annuler');
     expect(find.text(deleteTitle), findsNothing);
     expect(find.text('Fnac'), findsOneWidget);
-    final kept = (await tester.runAsync(() => app.store.listCustomSources()))!;
+    final kept = (await tester.runAsync(() => _customSources(app.store)))!;
     expect(kept.map((source) => source.name), ['Fnac']);
 
     await app.tap(_deleteLabel);
@@ -1582,6 +1585,268 @@ void main() {
     );
   }
 
+  for (final (width, height) in [(320.0, 640.0), (390.0, 844.0)]) {
+    _flowTest(
+      'orders pinned sources in Settings and both pickers at ${width.toInt()} px',
+      (app) async {
+        final tester = app.tester;
+        tester.view.physicalSize = Size(width, height);
+        await tester.pumpAndSettle();
+
+        const favoriteOrder = ['Alfa', 'Zulu', 'Netflix', 'Spotify'];
+        const pinnedPickerOrder = [
+          'Autre',
+          'Alfa',
+          'Zulu',
+          'Netflix',
+          'Spotify',
+          'Marché',
+          'YouTube Premium',
+        ];
+        const unpinnedPickerOrder = [
+          'Autre',
+          'Zulu',
+          'Spotify',
+          'Alfa',
+          'Marché',
+          'Netflix',
+          'YouTube Premium',
+        ];
+
+        Finder card(String label) => find.ancestor(
+          of: find.text(label),
+          matching: find.byType(OutlinedButton),
+        );
+
+        void expectOrder(List<String> labels) {
+          for (var index = 1; index < labels.length; index++) {
+            final previous = tester.getTopLeft(card(labels[index - 1]));
+            final current = tester.getTopLeft(card(labels[index]));
+            final sameRow = (previous.dy - current.dy).abs() < 1;
+            expect(
+              sameRow ? current.dx > previous.dx : current.dy > previous.dy,
+              isTrue,
+              reason: '${labels[index]} should follow ${labels[index - 1]}',
+            );
+          }
+        }
+
+        void expectPickerGrid(List<String> labels, List<String> favorites) {
+          final stars = find.byIcon(Icons.star);
+          expect(stars, findsNWidgets(favorites.length));
+          final starCenters = [
+            for (var index = 0; index < favorites.length; index++)
+              tester.getCenter(stars.at(index)),
+          ];
+          final first = tester.getSize(card(labels.first));
+          for (final label in labels) {
+            final size = tester.getSize(card(label));
+            expect(size.width, first.width);
+            expect(size.height, first.height);
+            final rect = tester.getRect(card(label));
+            expect(rect.left, greaterThanOrEqualTo(0));
+            expect(rect.right, lessThanOrEqualTo(width));
+            final isFavorite = favorites.contains(label);
+            expect(
+              starCenters.where(rect.contains),
+              hasLength(isFavorite ? 1 : 0),
+            );
+          }
+          expectOrder(labels);
+          expect(tester.takeException(), isNull);
+          final semantics = tester.ensureSemantics();
+          final announcedFavorites = [
+            for (final label in labels)
+              if (find
+                  .bySemanticsLabel('$label, source favorite')
+                  .evaluate()
+                  .isNotEmpty)
+                label,
+          ];
+          semantics.dispose();
+          expect(announcedFavorites, favorites);
+        }
+
+        Future<void> backHome() async {
+          for (var step = 0; step < 5; step++) {
+            if (find.text('Décembre 2026').evaluate().isNotEmpty) return;
+            await app.tap('Retour');
+          }
+          await app.waitFor(find.text('Décembre 2026'));
+        }
+
+        void expectStar(ExpenseSource source, {required bool filled}) {
+          expect(
+            find.descendant(
+              of: _sourceRow(source),
+              matching: find.byIcon(filled ? Icons.star : Icons.star_border),
+            ),
+            findsOneWidget,
+          );
+        }
+
+        await app.tap('Réglages');
+        await app.tap('Sources');
+        await app.waitFor(find.text('Zulu'));
+
+        expect(find.text('Favoris'), findsNothing);
+        for (final name in ['Alfa', 'Marché', 'Zulu', 'YouTube Premium']) {
+          expect(find.text(name), findsOneWidget);
+        }
+
+        for (final name in ['Spotify', 'Netflix', 'Zulu', 'Alfa']) {
+          await _toggleFavorite(app, name);
+        }
+
+        expect(find.text('Favoris'), findsOneWidget);
+        for (final name in favoriteOrder) {
+          expect(find.text(name), findsOneWidget);
+        }
+        final favoriteTops = [
+          for (final name in favoriteOrder) tester.getTopLeft(find.text(name)),
+        ];
+        for (var index = 1; index < favoriteTops.length; index++) {
+          expect(
+            favoriteTops[index].dy,
+            greaterThan(favoriteTops[index - 1].dy),
+          );
+        }
+        final favorisTop = tester.getTopLeft(find.text('Favoris')).dy;
+        final mesSourcesTop = tester.getTopLeft(find.text('Mes sources')).dy;
+        final builtInsTop = tester
+            .getTopLeft(find.text('Sources intégrées'))
+            .dy;
+        expect(favorisTop, lessThan(favoriteTops.first.dy));
+        expect(favoriteTops.last.dy, lessThan(mesSourcesTop));
+        final marcheTop = tester.getTopLeft(find.text('Marché')).dy;
+        expect(marcheTop, greaterThan(mesSourcesTop));
+        expect(marcheTop, lessThan(builtInsTop));
+        expect(
+          tester.getTopLeft(find.text('YouTube Premium')).dy,
+          greaterThan(builtInsTop),
+        );
+
+        final alfa = await _sourceNamed(app, 'Alfa');
+        expectStar(alfa, filled: true);
+        expect(
+          find.descendant(
+            of: _sourceRow(alfa),
+            matching: find.text('Modifier le logo'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: _sourceRow(alfa),
+            matching: find.text(_deleteLabel),
+          ),
+          findsOneWidget,
+        );
+        for (final name in ['Netflix', 'Spotify']) {
+          final source = await _sourceNamed(app, name);
+          expectStar(source, filled: true);
+          expect(
+            find.descendant(
+              of: _sourceRow(source),
+              matching: find.text('Modifier le logo'),
+            ),
+            findsNothing,
+          );
+          expect(
+            find.descendant(
+              of: _sourceRow(source),
+              matching: find.text(_deleteLabel),
+            ),
+            findsNothing,
+          );
+        }
+
+        await backHome();
+
+        await app.tap('Ajouter une dépense');
+        await app.tap('Paiement');
+        await app.tap('Choisir une source');
+        await app.waitFor(find.text('Zulu'));
+        expectPickerGrid(pinnedPickerOrder, favoriteOrder);
+
+        await app.tap('Spotify');
+        await tester.pumpAndSettle();
+        expect(app.input.controller.text, 'Spotify');
+        await app.enter('Casque');
+        await app.tap('Source : Spotify');
+        await app.waitFor(find.text('Autre'));
+        await app.tap('Autre');
+        expect(app.input.controller.text, 'Casque');
+        expect(find.text('Source : Spotify'), findsNothing);
+        await backHome();
+
+        await app.tap('Ajouter une dépense');
+        await app.tap('Abonnement');
+        await app.waitFor(find.text('Zulu'));
+        expectPickerGrid(pinnedPickerOrder, favoriteOrder);
+        await app.tap('Alfa');
+        expect(find.text('Étape 03 · Montant'), findsOneWidget);
+        await backHome();
+
+        await app.relaunch();
+        await app.waitFor(find.text('Décembre 2026'));
+        await app.tap('Réglages');
+        await app.tap('Sources');
+        await app.waitFor(find.text('Zulu'));
+        for (final name in favoriteOrder) {
+          final source = await _sourceNamed(app, name);
+          expect(source.isFavorite, isTrue);
+          expectStar(source, filled: true);
+        }
+
+        await _toggleFavorite(app, 'Netflix');
+        await _toggleFavorite(app, 'Alfa');
+        expect(find.text('Favoris'), findsOneWidget);
+        expect(
+          tester.getTopLeft(find.text('Favoris')).dy,
+          lessThan(tester.getTopLeft(find.text('Zulu')).dy),
+        );
+        expect(
+          tester.getTopLeft(find.text('Zulu')).dy,
+          lessThan(tester.getTopLeft(find.text('Spotify')).dy),
+        );
+        expect(
+          tester.getTopLeft(find.text('Spotify')).dy,
+          lessThan(tester.getTopLeft(find.text('Mes sources')).dy),
+        );
+        expect(
+          tester.getTopLeft(find.text('Alfa')).dy,
+          greaterThan(tester.getTopLeft(find.text('Mes sources')).dy),
+        );
+        expect(
+          tester.getTopLeft(find.text('Netflix')).dy,
+          greaterThan(tester.getTopLeft(find.text('Sources intégrées')).dy),
+        );
+
+        await backHome();
+        await app.tap('Ajouter une dépense');
+        await app.tap('Paiement');
+        await app.tap('Choisir une source');
+        await app.waitFor(find.text('Zulu'));
+        expectPickerGrid(unpinnedPickerOrder, ['Zulu', 'Spotify']);
+        await backHome();
+
+        await app.tap('Ajouter une dépense');
+        await app.tap('Abonnement');
+        await app.waitFor(find.text('Zulu'));
+        expectPickerGrid(unpinnedPickerOrder, ['Zulu', 'Spotify']);
+        await app.tap('Alfa');
+        expect(find.text('Étape 03 · Montant'), findsOneWidget);
+        await backHome();
+      },
+      seed: (store) async {
+        await store.createSource('Zulu');
+        await store.createSource('Alfa');
+        await store.createSource('Marché');
+      },
+    );
+  }
+
   _flowTest(
     'searches and assigns a source logo, then reuses it across relaunch',
     (app) async {
@@ -1660,7 +1925,7 @@ void main() {
       expect(FocusManager.instance.primaryFocus?.debugLabel, 'sources-logo');
       await _expectRenderedLogo(tester, _debianAsset);
       expect(
-        (await tester.runAsync(() => app.store.listCustomSources()))!,
+        (await tester.runAsync(() => _customSources(app.store)))!,
         isEmpty,
       );
 
@@ -1732,7 +1997,7 @@ void main() {
       const savedLogo = 'Logo mis à jour.';
 
       Future<String?> storedLogoId() async =>
-          (await tester.runAsync(() => app.store.listCustomSources()))!
+          (await tester.runAsync(() => _customSources(app.store)))!
               .single
               .logoId;
 
@@ -1893,7 +2158,7 @@ void main() {
         await app.tap('Créer');
         await app.waitFor(find.text('Source créée.'));
         final sources = (await tester.runAsync(
-          () => app.store.listCustomSources(),
+          () => _customSources(app.store),
         ))!;
         expect(
           sources.where((source) => source.name == 'Sans logo').single.logoId,
@@ -1939,9 +2204,7 @@ void main() {
     await tester.pumpAndSettle();
     await app.waitFor(find.text('Serveur local'));
     expect(find.byType(SourceLogoImage), findsNothing);
-    final sources = (await tester.runAsync(
-      () => app.store.listCustomSources(),
-    ))!;
+    final sources = (await tester.runAsync(() => _customSources(app.store)))!;
     expect(sources.single.name, 'Serveur local');
     expect(sources.single.logoId, isNull);
   }, wrap: (child) => _withLogoAssets(child));
@@ -2018,7 +2281,7 @@ void main() {
       expect(app.input.controller.text, 'Mon serveur');
       expect(FocusManager.instance.primaryFocus?.debugLabel, 'sources-logo');
       expect(
-        (await tester.runAsync(() => app.store.listCustomSources()))!,
+        (await tester.runAsync(() => _customSources(app.store)))!,
         isEmpty,
       );
 
@@ -2159,9 +2422,7 @@ void main() {
       await app.tap('Créer');
       await app.waitFor(find.text('Source créée.'));
       await app.waitFor(find.text('Sans logo'));
-      final sources = (await tester.runAsync(
-        () => app.store.listCustomSources(),
-      ))!;
+      final sources = (await tester.runAsync(() => _customSources(app.store)))!;
       expect(
         sources.where((source) => source.name == 'Sans logo').single.logoId,
         isNull,
@@ -2226,7 +2487,7 @@ void main() {
       expect(find.text('Changer le logo'), findsNothing);
       expect(find.byType(AlertDialog), findsNothing);
       expect(
-        (await tester.runAsync(() => app.store.listCustomSources()))!,
+        (await tester.runAsync(() => _customSources(app.store)))!,
         isEmpty,
       );
 
@@ -2240,7 +2501,7 @@ void main() {
       expect(find.byType(AlertDialog), findsOneWidget);
       expect(app.input.controller.text, 'Mon serveur');
       expect(
-        (await tester.runAsync(() => app.store.listCustomSources()))!,
+        (await tester.runAsync(() => _customSources(app.store)))!,
         isEmpty,
       );
     },
@@ -2353,6 +2614,7 @@ void main() {
 
       await app.tap('Ajouter une dépense');
       await app.tap('Abonnement');
+      await app.waitFor(find.text('Netflix'));
       expect(find.text('Étape 02 · Service'), findsOneWidget);
       for (final label in ['Autre', 'Netflix', 'Spotify', 'YouTube Premium']) {
         expect(find.text(label), findsOneWidget);
@@ -2625,6 +2887,7 @@ void main() {
       await app.tap('Retour');
     }
 
+    await app.waitFor(find.text('Spotify'));
     await app.tap('Spotify');
     expect(app.input.controller.text, isEmpty);
     await app.enter('8,00');
@@ -2658,6 +2921,7 @@ void main() {
       ''');
       await app.tap('Ajouter une dépense');
       await app.tap('Abonnement');
+      await app.waitFor(find.text('Netflix'));
       await app.tap('Netflix');
       await app.enter('12,50');
       await app.tap('Suivant');
@@ -2736,6 +3000,7 @@ void main() {
           greaterThanOrEqualTo(44),
         );
         await app.tap('Abonnement');
+        await app.waitFor(find.text('Netflix'));
         for (final label in [
           'Autre',
           'Netflix',
@@ -3365,6 +3630,39 @@ Future<void> _pumpOnlineLogo(WidgetTester tester) async {
       () => Future<void>.delayed(const Duration(milliseconds: 1)),
     );
   }
+}
+
+/// Custom rows for assertions scoped to the user-created sources.
+Future<List<ExpenseSource>> _customSources(PaymentStore store) async => [
+  for (final source in await store.listSources())
+    if (!source.isBuiltIn) source,
+];
+
+Future<ExpenseSource> _sourceNamed(_Flow app, String name) async {
+  final sources = (await app.tester.runAsync(() => app.store.listSources()))!;
+  return sources.singleWhere((source) => source.name == name);
+}
+
+Finder _sourceRow(ExpenseSource source) => find.byKey(ValueKey<int>(source.id));
+
+/// Pins or unpins [name] through its management star and waits for the reload.
+Future<void> _toggleFavorite(_Flow app, String name) async {
+  final source = await _sourceNamed(app, name);
+  final star = find.descendant(
+    of: _sourceRow(source),
+    matching: find.byIcon(source.isFavorite ? Icons.star : Icons.star_border),
+  );
+  await app.tester.ensureVisible(star);
+  await app.tester.tap(star);
+  await app.waitFor(
+    find.text(
+      source.isFavorite
+          ? 'Source retirée des favoris.'
+          : 'Source ajoutée aux favoris.',
+    ),
+  );
+  await app.waitFor(find.text(name));
+  await app.tester.pumpAndSettle();
 }
 
 void _flowTest(

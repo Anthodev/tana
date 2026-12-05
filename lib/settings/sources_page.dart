@@ -68,14 +68,17 @@ class SourcesPage extends StatefulWidget {
 class _SourcesPageState extends State<SourcesPage> {
   final _createFocus = FocusNode(debugLabel: 'sources-create');
   final _retryDeleteFocus = FocusNode(debugLabel: 'sources-retry-delete');
-  late Future<List<ExpenseSource>> _sources = widget.store.listCustomSources();
+  late Future<List<ExpenseSource>> _sources = widget.store.listSources();
   bool _dialogOpen = false;
   bool _deleting = false;
+  bool _settingFavorite = false;
   int? _failedDeleteId;
+  int? _failedFavoriteId;
   String? _notice;
 
   bool get _isCurrent => mounted && ModalRoute.of(context)?.isCurrent == true;
-  bool get _canAct => _isCurrent && !_dialogOpen && !_deleting;
+  bool get _writing => _deleting || _settingFavorite;
+  bool get _canAct => _isCurrent && !_dialogOpen && !_writing;
 
   @override
   void dispose() {
@@ -90,24 +93,27 @@ class _SourcesPageState extends State<SourcesPage> {
 
   void _retry() {
     if (!_canAct) return;
-    setState(() => _sources = widget.store.listCustomSources());
+    setState(() => _sources = widget.store.listSources());
   }
 
   void _focusControl(FocusNode focus) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_canAct) return;
-      focus.requestFocus();
       final control = focus.context;
-      if (control != null) Scrollable.ensureVisible(control);
+      if (control == null) return;
+      focus.requestFocus();
+      Scrollable.ensureVisible(control);
     });
   }
 
   void _reloadAfterChange(String notice) {
     setState(() {
       _deleting = false;
+      _settingFavorite = false;
       _failedDeleteId = null;
+      _failedFavoriteId = null;
       _notice = notice;
-      _sources = widget.store.listCustomSources();
+      _sources = widget.store.listSources();
     });
     _focusControl(_createFocus);
   }
@@ -202,6 +208,116 @@ class _SourcesPageState extends State<SourcesPage> {
     }
   }
 
+  Future<void> _setFavorite(
+    ExpenseSource source,
+    FocusNode favoriteFocus,
+  ) async {
+    if (!_canAct) return;
+    final isFavorite = !source.isFavorite;
+    setState(() {
+      _settingFavorite = true;
+      _failedFavoriteId = null;
+      _notice = null;
+    });
+
+    final bool updated;
+    try {
+      updated = await widget.store.setSourceFavorite(
+        source.id,
+        isFavorite: isFavorite,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _settingFavorite = false;
+        _failedFavoriteId = source.id;
+      });
+      _focusControl(favoriteFocus);
+      return;
+    }
+    if (!mounted) return;
+    _reloadAfterChange(
+      !updated
+          ? 'Cette source n’est plus disponible.'
+          : isFavorite
+          ? 'Source ajoutée aux favoris.'
+          : 'Source retirée des favoris.',
+    );
+  }
+
+  Widget _buildCatalog(
+    BuildContext context,
+    AsyncSnapshot<List<ExpenseSource>> snapshot,
+  ) {
+    if (snapshot.connectionState != ConnectionState.done) {
+      return const _SourceMessage('Chargement des sources…');
+    }
+    if (snapshot.hasError) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const _SourceMessage(
+            'Impossible de charger les sources.',
+            error: true,
+          ),
+          HaloTextButton(label: 'Réessayer', onPressed: _writing ? null : _retry),
+        ],
+      );
+    }
+
+    final favorites = <Widget>[];
+    final custom = <Widget>[];
+    final builtIn = <Widget>[];
+    var hasCustom = false;
+    final catalog = _sources;
+    for (final source in snapshot.requireData) {
+      hasCustom |= !source.isBuiltIn;
+      final rows = source.isFavorite
+          ? favorites
+          : source.isBuiltIn
+          ? builtIn
+          : custom;
+      rows.add(
+        _SourceRow(
+          key: ValueKey(source.id),
+          source: source,
+          store: widget.store,
+          favoriteFailed: _failedFavoriteId == source.id,
+          deleteFocus: _failedDeleteId == source.id ? _retryDeleteFocus : null,
+          onFavorite: _writing
+              ? null
+              : (focus) {
+                  if (identical(catalog, _sources)) {
+                    _setFavorite(source, focus);
+                  }
+                },
+          onEdit: _writing || source.isBuiltIn
+              ? null
+              : (focus) => _openEditor(source: source, editFocus: focus),
+          onDelete: _writing || source.isBuiltIn ? null : () => _delete(source),
+        ),
+      );
+    }
+    if (!hasCustom) {
+      custom.add(const _SourceMessage('Aucune source personnalisée.'));
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (favorites.isNotEmpty) ...[
+          _SourcePanel(title: 'Favoris', children: favorites),
+          if (custom.isNotEmpty || builtIn.isNotEmpty) const SizedBox(height: 12),
+        ],
+        if (custom.isNotEmpty) ...[
+          _SourcePanel(title: 'Mes sources', children: custom),
+          if (builtIn.isNotEmpty) const SizedBox(height: 12),
+        ],
+        if (builtIn.isNotEmpty)
+          _SourcePanel(title: 'Sources intégrées', children: builtIn),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) => PopScope<void>(
     canPop: false,
@@ -214,83 +330,23 @@ class _SourcesPageState extends State<SourcesPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            HaloPageHeader(onBack: _deleting ? null : _back),
+            HaloPageHeader(onBack: _writing ? null : _back),
             const SizedBox(height: 18),
             const PaymentHeading(eyebrow: 'Préférences', title: 'Sources'),
             const SizedBox(height: 18),
             HaloPrimaryButton(
               focusNode: _createFocus,
               label: 'Créer une source',
-              onPressed: _deleting ? null : _openEditor,
+              onPressed: _writing ? null : _openEditor,
             ),
             if (_notice case final notice?) ...[
               const SizedBox(height: 8),
               _SourceMessage(notice),
             ],
             const SizedBox(height: 18),
-            _SourcePanel(
-              title: 'Mes sources',
-              children: [
-                FutureBuilder<List<ExpenseSource>>(
-                  future: _sources,
-                  builder: (context, snapshot) {
-                    if (snapshot.connectionState != ConnectionState.done) {
-                      return const _SourceMessage('Chargement des sources…');
-                    }
-                    if (snapshot.hasError) {
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const _SourceMessage(
-                            'Impossible de charger les sources.',
-                            error: true,
-                          ),
-                          HaloTextButton(
-                            label: 'Réessayer',
-                            onPressed: _deleting ? null : _retry,
-                          ),
-                        ],
-                      );
-                    }
-                    final sources = snapshot.requireData;
-                    if (sources.isEmpty) {
-                      return const _SourceMessage(
-                        'Aucune source personnalisée.',
-                      );
-                    }
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        for (final source in sources)
-                          _CustomSourceRow(
-                            key: ValueKey(source.id),
-                            source: source,
-                            store: widget.store,
-                            deleteFocus: _failedDeleteId == source.id
-                                ? _retryDeleteFocus
-                                : null,
-                            onEdit: _deleting
-                                ? null
-                                : (focus) =>
-                                      _openEditor(source: source, editFocus: focus),
-                            onDelete: _deleting ? null : () => _delete(source),
-                          ),
-                      ],
-                    );
-                  },
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            _SourcePanel(
-              title: 'Sources intégrées',
-              children: [
-                for (final source in BuiltInExpenseSource.values)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 6),
-                    child: Text(source.label),
-                  ),
-              ],
+            FutureBuilder<List<ExpenseSource>>(
+              future: _sources,
+              builder: _buildCatalog,
             ),
           ],
         ),
@@ -299,31 +355,37 @@ class _SourcesPageState extends State<SourcesPage> {
   );
 }
 
-class _CustomSourceRow extends StatefulWidget {
-  const _CustomSourceRow({
+class _SourceRow extends StatefulWidget {
+  const _SourceRow({
     required super.key,
     required this.source,
     required this.store,
+    required this.favoriteFailed,
     required this.deleteFocus,
+    required this.onFavorite,
     required this.onEdit,
     required this.onDelete,
   });
 
   final ExpenseSource source;
   final PaymentStore store;
+  final bool favoriteFailed;
   final FocusNode? deleteFocus;
+  final ValueChanged<FocusNode>? onFavorite;
   final ValueChanged<FocusNode>? onEdit;
   final VoidCallback? onDelete;
 
   @override
-  State<_CustomSourceRow> createState() => _CustomSourceRowState();
+  State<_SourceRow> createState() => _SourceRowState();
 }
 
-class _CustomSourceRowState extends State<_CustomSourceRow> {
+class _SourceRowState extends State<_SourceRow> {
+  final _favoriteFocus = FocusNode(debugLabel: 'sources-favorite');
   final _editFocus = FocusNode(debugLabel: 'sources-edit-logo');
 
   @override
   void dispose() {
+    _favoriteFocus.dispose();
     _editFocus.dispose();
     super.dispose();
   }
@@ -333,6 +395,13 @@ class _CustomSourceRowState extends State<_CustomSourceRow> {
     final colors = HaloColors.of(context);
     final source = widget.source;
     final logo = SourceLogoImage.resolve(store: widget.store, id: source.logoId);
+    final favoriteLabel = source.isFavorite
+        ? 'Retirer ${source.name} des favoris'
+        : 'Ajouter ${source.name} aux favoris';
+    final onFavorite = widget.onFavorite;
+    final toggleFavorite = onFavorite == null
+        ? null
+        : () => onFavorite(_favoriteFocus);
     final onEdit = widget.onEdit;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -344,32 +413,69 @@ class _CustomSourceRowState extends State<_CustomSourceRow> {
               const SizedBox(width: 8),
             ],
             Expanded(child: Text(source.name)),
-          ],
-        ),
-        Wrap(
-          children: [
-            TextButton(
-              focusNode: _editFocus,
-              style: _actionStyle(context),
-              onPressed: onEdit == null ? null : () => onEdit(_editFocus),
+            const SizedBox(width: 8),
+            MergeSemantics(
               child: Semantics(
-                label: 'Modifier le logo de la source ${source.name}',
-                excludeSemantics: true,
-                child: const Text('Modifier le logo'),
+                toggled: source.isFavorite,
+                label: favoriteLabel,
+                child: Tooltip(
+                  message: favoriteLabel,
+                  excludeFromSemantics: true,
+                  child: TextButton(
+                    focusNode: _favoriteFocus,
+                    onPressed: toggleFavorite,
+                    style: paymentControlStyle(
+                      context,
+                      padding: EdgeInsets.zero,
+                      minHeight: 44,
+                    ).copyWith(
+                      foregroundColor: WidgetStatePropertyAll(
+                        toggleFavorite == null
+                            ? colors.soft
+                            : source.isFavorite
+                            ? colors.dateInk
+                            : colors.ink,
+                      ),
+                    ),
+                    child: Icon(
+                      source.isFavorite ? Icons.star : Icons.star_border,
+                    ),
+                  ),
+                ),
               ),
             ),
-            TextButton(
-              focusNode: widget.deleteFocus,
-              style: _actionStyle(context, destructive: true),
-              onPressed: widget.onDelete,
-              child: Semantics(
-                label: 'Supprimer la source ${source.name}',
-                excludeSemantics: true,
-                child: const Text('Supprimer'),
-              ),
-            ),
           ],
         ),
+        if (!source.isBuiltIn)
+          Wrap(
+            children: [
+              TextButton(
+                focusNode: _editFocus,
+                style: _actionStyle(context),
+                onPressed: onEdit == null ? null : () => onEdit(_editFocus),
+                child: Semantics(
+                  label: 'Modifier le logo de la source ${source.name}',
+                  excludeSemantics: true,
+                  child: const Text('Modifier le logo'),
+                ),
+              ),
+              TextButton(
+                focusNode: widget.deleteFocus,
+                style: _actionStyle(context, destructive: true),
+                onPressed: widget.onDelete,
+                child: Semantics(
+                  label: 'Supprimer la source ${source.name}',
+                  excludeSemantics: true,
+                  child: const Text('Supprimer'),
+                ),
+              ),
+            ],
+          ),
+        if (widget.favoriteFailed)
+          const _SourceMessage(
+            'Impossible de modifier les favoris.',
+            error: true,
+          ),
         if (widget.deleteFocus != null)
           const _SourceMessage(
             'Impossible de supprimer la source.',

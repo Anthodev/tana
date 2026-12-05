@@ -1059,6 +1059,162 @@ void main() {
     await disposeApp(tester);
   });
 
+  testWidgets('favorite writes guard the row before the next frame', (
+    tester,
+  ) async {
+    setSurface(tester, const Size(320, 640));
+    final semantics = tester.ensureSemantics();
+    final writes = _SourceWriteGate();
+    const longName = 'Atelier des collectionneurs de cartes postales';
+    await tester.runAsync(() async {
+      tempDirectory = await Directory.systemTemp.createTemp('tana_favorite_');
+      store = await PaymentStore.open(
+        factory: _GatedDatabaseFactory(
+          databaseFactoryFfiNoIsolate,
+          _ReadGate(),
+          sourceWrites: writes,
+        ),
+        path: '${tempDirectory!.path}/tana.db',
+      );
+    });
+    registerStoreCleanup();
+    addTearDown(() {
+      for (final gate in [writes.insert, writes.delete, writes.update]) {
+        if (!gate.isCompleted) gate.complete();
+      }
+    });
+
+    await tester.pumpWidget(
+      buildApp(
+        openStore: () async => store!,
+        now: () => DateTime(2026, 12, 12),
+      ),
+    );
+    await pumpUntilIdle(tester);
+    await tester.tap(find.text('Réglages'));
+    await tester.pumpAndSettle();
+    final sourcesEntry = find.text('Sources');
+    await tester.ensureVisible(sourcesEntry);
+    await tester.pumpAndSettle();
+    await tester.tap(sourcesEntry);
+    await tester.pumpAndSettle();
+
+    writes.insert.complete();
+    await tester.tap(find.text('Créer une source'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), longName);
+    await tester.tap(find.widgetWithText(TextButton, 'Créer'));
+    await pumpUntilIdle(tester);
+
+    const addLabel = 'Ajouter $longName aux favoris';
+    const removeLabel = 'Retirer $longName des favoris';
+    Finder starNode(String label) => find.bySemanticsLabel(label);
+    starData(String label) =>
+        tester.getSemantics(starNode(label)).getSemanticsData();
+
+    expect(starNode(addLabel), findsOneWidget);
+    await tester.ensureVisible(starNode(addLabel));
+    await tester.pumpAndSettle();
+    expect(find.text('Favoris'), findsNothing);
+    expect(find.text('Mes sources'), findsOneWidget);
+    expect(starData(addLabel).flagsCollection.isToggled, Tristate.isFalse);
+
+    // The long wrapping name leaves room for the trailing favorite control.
+    final nameRect = tester.getRect(find.text(longName));
+    final starRect = tester.getRect(starNode(addLabel));
+    expect(
+      tester
+          .renderObject<RenderParagraph>(find.text(longName))
+          .didExceedMaxLines,
+      isFalse,
+    );
+    expect(nameRect.right, lessThanOrEqualTo(starRect.left));
+    expect(starRect.left, greaterThanOrEqualTo(0));
+    expect(starRect.right, lessThanOrEqualTo(320));
+    expect(starRect.bottom, lessThanOrEqualTo(640));
+    expect(starData(addLabel).hasAction(SemanticsAction.tap), isTrue);
+
+    var tabs = 0;
+    while (tabs < 40 &&
+        starData(addLabel).flagsCollection.isFocused != Tristate.isTrue) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      tabs++;
+    }
+    expect(
+      starData(addLabel).flagsCollection.isFocused,
+      Tristate.isTrue,
+      reason: 'star focus',
+    );
+
+    // One write, then a repeat activation and system Back before the frame.
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.binding.handlePopRoute();
+    expect(writes.updates, 1);
+    await tester.pump();
+    expect(find.byType(SourcesPage), findsOneWidget);
+    expect(writes.updates, 1);
+    expect(find.text('Favoris'), findsNothing);
+    expect(find.text('Mes sources'), findsOneWidget);
+    expect(starData(addLabel).flagsCollection.isToggled, Tristate.isFalse);
+    expect(starData(addLabel).flagsCollection.isEnabled, Tristate.isFalse);
+    expect(starData(addLabel).hasAction(SemanticsAction.tap), isFalse);
+    final createButton = tester.widget<HaloPrimaryButton>(
+      find.ancestor(
+        of: find.text('Créer une source'),
+        matching: find.byType(HaloPrimaryButton),
+      ),
+    );
+    expect(createButton.onPressed, isNull);
+    expect(
+      tester.widget<HaloPageHeader>(find.byType(HaloPageHeader)).onBack,
+      isNull,
+    );
+    await tester.ensureVisible(find.text('Retour'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Retour'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SourcesPage), findsOneWidget);
+    expect(writes.updates, 1);
+    expect(starData(addLabel).flagsCollection.isToggled, Tristate.isFalse);
+
+    // The failed write keeps the confirmed state and restores star focus.
+    final firstUpdate = writes.update;
+    writes.update = Completer<void>();
+    firstUpdate.completeError(StateError('favorite interrupted'));
+    await tester.pumpAndSettle();
+    expect(find.text('Impossible de modifier les favoris.'), findsOneWidget);
+    expect(find.text('Favoris'), findsNothing);
+    expect(find.text('Mes sources'), findsOneWidget);
+    expect(starData(addLabel).flagsCollection.isToggled, Tristate.isFalse);
+    expect(starData(addLabel).hasAction(SemanticsAction.tap), isTrue);
+    expect(starData(addLabel).flagsCollection.isFocused, Tristate.isTrue);
+
+    // A keyboard retry moves the row into Favoris exactly once.
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(writes.updates, 2);
+    writes.update.complete();
+    await pumpUntilIdle(tester);
+    expect(find.text('Source ajoutée aux favoris.'), findsOneWidget);
+    expect(find.text('Impossible de modifier les favoris.'), findsNothing);
+    expect(find.text('Favoris'), findsOneWidget);
+    expect(find.text('Mes sources'), findsNothing);
+    expect(find.text(longName), findsOneWidget);
+    expect(starNode(removeLabel), findsOneWidget);
+    expect(starData(removeLabel).flagsCollection.isToggled, Tristate.isTrue);
+    expect(starData(removeLabel).hasAction(SemanticsAction.tap), isTrue);
+    final favorisTop = tester.getTopLeft(find.text('Favoris')).dy;
+    final nameTop = tester.getTopLeft(find.text(longName)).dy;
+    final builtInTop = tester.getTopLeft(find.text('Sources intégrées')).dy;
+    expect(favorisTop, lessThan(nameTop));
+    expect(nameTop, lessThan(builtInTop));
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'sources-create');
+    await disposeApp(tester);
+    semantics.dispose();
+  });
+
   testWidgets('logo updates guard the edit route before the next frame', (
     tester,
   ) async {
