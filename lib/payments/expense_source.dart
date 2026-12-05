@@ -4,12 +4,14 @@ class ExpenseSource {
     required this.name,
     required this.isBuiltIn,
     this.logoId,
+    this.isFavorite = false,
   });
 
   final int id;
   final String name;
   final bool isBuiltIn;
   final String? logoId;
+  final bool isFavorite;
 }
 
 enum BuiltInExpenseSource {
@@ -21,9 +23,6 @@ enum BuiltInExpenseSource {
 
   final int id;
   final String label;
-
-  ExpenseSource get source =>
-      ExpenseSource(id: id, name: label, isBuiltIn: true);
 }
 
 enum SourceNameProblem { blank, duplicate }

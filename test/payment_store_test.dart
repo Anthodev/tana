@@ -37,16 +37,19 @@ void main() {
     expect(fnac.id, greaterThan(3));
     expect(fnac.name, 'Fnac');
     expect(fnac.isBuiltIn, isFalse);
-    expect(
-      BuiltInExpenseSource.values.map((builtIn) => builtIn.source.id),
-      <int>[1, 2, 3],
-    );
-    expect(
-      BuiltInExpenseSource.values.map((builtIn) => builtIn.source.name),
-      <String>['Netflix', 'Spotify', 'YouTube Premium'],
-    );
+    expect(fnac.isFavorite, isFalse);
+    final builtIns = (await store!.listSources())
+        .where((source) => source.isBuiltIn)
+        .toList();
+    expect(builtIns.map((source) => source.id), <int>[1, 2, 3]);
+    expect(builtIns.map((source) => source.name), <String>[
+      'Netflix',
+      'Spotify',
+      'YouTube Premium',
+    ]);
+    expect(builtIns.every((source) => !source.isFavorite), isTrue);
 
-    var sources = await store!.listCustomSources();
+    var sources = await _customSources(store!);
     expect(sources.map((source) => source.name), <String>['Fnac']);
     expect(sources.single.id, fnac.id);
     expect(sources.single.isBuiltIn, isFalse);
@@ -68,13 +71,13 @@ void main() {
     await expectProblem('fNaC', SourceNameProblem.duplicate);
     await expectProblem('netflix', SourceNameProblem.duplicate);
     await expectProblem('YouTube Premium', SourceNameProblem.duplicate);
-    expect(await store!.listCustomSources(), hasLength(1));
+    expect(await _customSources(store!), hasLength(1));
 
     expect(await store!.deleteCustomSource(1), isFalse);
     expect(await store!.deleteCustomSource(2), isFalse);
     expect(await store!.deleteCustomSource(3), isFalse);
     expect(await store!.deleteCustomSource(999), isFalse);
-    expect(await store!.listCustomSources(), hasLength(1));
+    expect(await _customSources(store!), hasLength(1));
 
     await store!.close();
     store = await PaymentStore.open(
@@ -82,12 +85,12 @@ void main() {
       path: databasePath,
     );
 
-    sources = await store!.listCustomSources();
+    sources = await _customSources(store!);
     expect(sources.single.id, fnac.id);
     expect(sources.single.name, 'Fnac');
 
     expect(await store!.deleteCustomSource(fnac.id), isTrue);
-    expect(await store!.listCustomSources(), isEmpty);
+    expect(await _customSources(store!), isEmpty);
     expect(await store!.deleteCustomSource(fnac.id), isFalse);
 
     await store!.close();
@@ -95,7 +98,7 @@ void main() {
       factory: databaseFactoryFfi,
       path: databasePath,
     );
-    expect(await store!.listCustomSources(), isEmpty);
+    expect(await _customSources(store!), isEmpty);
   });
 
   test(
@@ -181,6 +184,57 @@ void main() {
       expect(linked.preorders.single.sourceId, fnac.id);
       expect(linked.preorders.single.sourceName, 'Fnac');
 
+      List<(int, String, int, int?, String?)> ledgerRows(
+        MonthExpenses month,
+      ) {
+        return <(int, String, int, int?, String?)>[
+          for (final expense in month.expenses)
+            if (expense is Payment)
+              (
+                expense.id,
+                expense.name,
+                expense.amountCents,
+                expense.sourceId,
+                expense.sourceName,
+              )
+            else if (expense is RecurringOccurrence)
+              (
+                expense.charge.id,
+                expense.charge.name,
+                expense.charge.amountCents,
+                expense.charge.sourceId,
+                expense.charge.sourceName,
+              ),
+        ];
+      }
+
+      final beforePin = ledgerRows(linked);
+      expect(await store!.setSourceFavorite(fnac.id, isFavorite: true), isTrue);
+      var catalog = await store!.listSources();
+      expect(catalog.first.id, fnac.id);
+      expect(catalog.first.isFavorite, isTrue);
+      final pinned = await store!.readMonth(DateTime.utc(2026, 12));
+      expect(ledgerRows(pinned), beforePin);
+      expect(pinned.totalCents(includePreorders: false), BigInt.from(2050));
+      expect(pinned.totalCents(includePreorders: true), BigInt.from(4050));
+
+      expect(
+        await store!.setSourceFavorite(fnac.id, isFavorite: false),
+        isTrue,
+      );
+      catalog = await store!.listSources();
+      expect(
+        catalog.singleWhere((source) => source.id == fnac.id).isFavorite,
+        isFalse,
+      );
+      final unpinned = await store!.readMonth(DateTime.utc(2026, 12));
+      expect(ledgerRows(unpinned), beforePin);
+      expect(unpinned.totalCents(includePreorders: false), BigInt.from(2050));
+      expect(unpinned.totalCents(includePreorders: true), BigInt.from(4050));
+
+      expect(await store!.setSourceFavorite(fnac.id, isFavorite: true), isTrue);
+      expect((await store!.listSources()).first.id, fnac.id);
+
       expect(await store!.deleteCustomSource(fnac.id), isTrue);
       await store!.close();
       store = await PaymentStore.open(
@@ -189,6 +243,9 @@ void main() {
       );
 
       expect(await store!.loadSourceLogo(logoId), isNull);
+      final afterDelete = await store!.listSources();
+      expect(afterDelete.where((source) => source.id == fnac.id), isEmpty);
+      expect(afterDelete.every((source) => source.isBuiltIn), isTrue);
       final december = await store!.readMonth(DateTime.utc(2026, 12));
       expect(december.totalCents(includePreorders: false), BigInt.from(2050));
       expect(december.totalCents(includePreorders: true), BigInt.from(4050));
@@ -233,6 +290,18 @@ void main() {
       final recreated = await store!.createSource('fnac');
       expect(recreated.id, isNot(fnac.id));
       expect(recreated.name, 'fnac');
+      expect(recreated.isFavorite, isFalse);
+      final catalogAfterRecreate = await store!.listSources();
+      expect(
+        catalogAfterRecreate.singleWhere((source) => !source.isBuiltIn).id,
+        recreated.id,
+      );
+      expect(
+        catalogAfterRecreate.singleWhere(
+          (source) => source.id == recreated.id,
+        ).isFavorite,
+        isFalse,
+      );
 
       final relinked = await store!.readMonth(DateTime.utc(2026, 12));
       expect(relinked.totalCents(includePreorders: false), BigInt.from(2050));
@@ -1038,7 +1107,7 @@ void main() {
 
     expect(await store!.readThemeMode(), ThemeMode.dark);
     expect(await store!.readIncludePreorders(), isFalse);
-    expect(await store!.listCustomSources(), isEmpty);
+    expect(await _customSources(store!), isEmpty);
 
     Future<void> expectUnassociatedLedger() async {
       final december = await store!.readMonth(DateTime.utc(2026, 12));
@@ -1067,7 +1136,7 @@ void main() {
 
     final created = await store!.createSource('Fnac');
     expect(created.id, greaterThan(3));
-    expect((await store!.listCustomSources()).single.id, created.id);
+    expect((await _customSources(store!)).single.id, created.id);
 
     await store!.close();
     store = null;
@@ -1075,7 +1144,7 @@ void main() {
 
     expect(await store!.readThemeMode(), ThemeMode.dark);
     expect(await store!.readIncludePreorders(), isFalse);
-    expect((await store!.listCustomSources()).single.id, created.id);
+    expect((await _customSources(store!)).single.id, created.id);
     await expectUnassociatedLedger();
   });
 
@@ -1087,7 +1156,7 @@ void main() {
     expect(created.id, greaterThan(3));
     expect(created.name, 'Mon serveur');
     expect(created.logoId, 'jellyfin-mark');
-    expect((await store!.listCustomSources()).single.logoId, 'jellyfin-mark');
+    expect((await _customSources(store!)).single.logoId, 'jellyfin-mark');
 
     await store!.close();
     store = await PaymentStore.open(
@@ -1095,7 +1164,7 @@ void main() {
       path: databasePath,
     );
 
-    final reloaded = (await store!.listCustomSources()).single;
+    final reloaded = (await _customSources(store!)).single;
     expect(reloaded.id, created.id);
     expect(reloaded.name, 'Mon serveur');
     expect(reloaded.logoId, 'jellyfin-mark');
@@ -1122,7 +1191,7 @@ void main() {
       factory: databaseFactoryFfi,
       path: databasePath,
     );
-    expect((await store!.listCustomSources()).map((source) => source.logoId), [
+    expect((await _customSources(store!)).map((source) => source.logoId), [
       shared,
       shared,
     ]);
@@ -1148,7 +1217,7 @@ void main() {
 
     expect(await store!.updateCustomSourceLogo(first.id, logoId: null), isTrue);
     expect(await store!.loadSourceLogo(replacement), isNull);
-    expect((await store!.listCustomSources()).single.logoId, isNull);
+    expect((await _customSources(store!)).single.logoId, isNull);
   });
 
   test('rejects invalid logo saves atomically', () async {
@@ -1196,7 +1265,7 @@ void main() {
       throwsArgumentError,
     );
     expect(await store!.loadSourceLogo(logoId), isNull);
-    final remaining = (await store!.listCustomSources()).single;
+    final remaining = (await _customSources(store!)).single;
     expect((remaining.id, remaining.logoId), (source.id, null));
   });
 
@@ -1234,7 +1303,7 @@ END
       ),
       throwsA(isA<DatabaseException>()),
     );
-    expect((await store!.listCustomSources()).single.logoId, original);
+    expect((await _customSources(store!)).single.logoId, original);
     expect(await store!.loadSourceLogo(original), bytes);
     expect(await store!.loadSourceLogo(rejected), isNull);
   });
@@ -1291,7 +1360,7 @@ END
         PaymentStore.open(factory: databaseFactoryFfi, path: legacyPath);
     store = await openLegacy();
 
-    final upgraded = (await store!.listCustomSources()).single;
+    final upgraded = (await _customSources(store!)).single;
     expect(upgraded.id, 4);
     expect(upgraded.name, 'Hébergement');
     expect(upgraded.logoId, isNull);
@@ -1321,7 +1390,7 @@ END
     }
 
     Future<void> expectStoredLogo(String? logoId) async {
-      final source = (await store!.listCustomSources()).single;
+      final source = (await _customSources(store!)).single;
       expect(
         (source.id, source.name, source.logoId),
         (4, 'Hébergement', logoId),
@@ -1406,7 +1475,7 @@ END
       path: legacyPath,
     );
 
-    final source = (await store!.listCustomSources()).single;
+    final source = (await _customSources(store!)).single;
     expect((source.id, source.logoId), (4, 'jellyfin-mark'));
     expect(await store!.loadSourceLogo('jellyfin-mark'), isNull);
     expect(
@@ -1417,8 +1486,230 @@ END
       isTrue,
     );
     expect(
-      (await store!.listCustomSources()).single.logoId,
+      (await _customSources(store!)).single.logoId,
       'debian-open-logo',
+    );
+  });
+
+  test(
+    'upgrades a populated v7 ledger keeping logo bytes and snapshots',
+    () async {
+      const logoId = 'dashboard-icons:jellyfin';
+      final bytes = Uint8List.fromList([9, 8, 7]);
+      final legacyPath = '${tempDirectory.path}/legacy_v7.db';
+      await _createLegacyDatabase(
+        path: legacyPath,
+        schemaVersion: 7,
+        payments: <Map<String, Object?>>[
+          <String, Object?>{
+            'id': 1,
+            'name': 'Hébergement décembre',
+            'amount_cents': 1200,
+            'paid_on': '2026-12-03',
+            'source_id': 4,
+            'source_name': 'Hébergement',
+          },
+          <String, Object?>{
+            'id': 2,
+            'name': 'Précommande janvier',
+            'amount_cents': 800,
+            'paid_on': '2027-01-10',
+            'is_preorder': 1,
+            'source_id': 4,
+            'source_name': 'Hébergement',
+          },
+        ],
+        recurring: <Map<String, Object?>>[
+          <String, Object?>{
+            'id': 1,
+            'kind': 'subscription',
+            'name': 'Hébergement',
+            'amount_cents': 300,
+            'cadence': 'monthly',
+            'first_charge_on': '2026-11-03',
+            'source_id': 4,
+            'source_name': 'Hébergement',
+          },
+        ],
+        sources: <Map<String, Object?>>[
+          <String, Object?>{
+            'id': 4,
+            'name': 'Hébergement',
+            'name_key': 'hébergement',
+            'is_builtin': 0,
+            'logo_id': logoId,
+          },
+        ],
+        logos: <Map<String, Object?>>[
+          <String, Object?>{'id': logoId, 'png': bytes},
+        ],
+      );
+
+      await store!.close();
+      store = null;
+      Future<PaymentStore> openLegacy() =>
+          PaymentStore.open(factory: databaseFactoryFfi, path: legacyPath);
+      store = await openLegacy();
+
+      final sources = await store!.listSources();
+      expect(sources.map((source) => source.id), <int>[4, 1, 2, 3]);
+      expect(sources.every((source) => !source.isFavorite), isTrue);
+      final custom = sources.singleWhere((source) => !source.isBuiltIn);
+      expect(
+        (custom.id, custom.name, custom.logoId),
+        (4, 'Hébergement', logoId),
+      );
+      expect(await store!.loadSourceLogo(logoId), bytes);
+
+      Future<void> expectLedger() async {
+        final december = await store!.readMonth(DateTime.utc(2026, 12));
+        expect(december.expenses, hasLength(2));
+        expect(december.expenses.map((expense) => expense.name), <String>[
+          'Hébergement décembre',
+          'Hébergement',
+        ]);
+        expect(december.totalCents(includePreorders: false), BigInt.from(1500));
+        for (final expense in december.expenses) {
+          if (expense is Payment) {
+            expect(expense.sourceId, 4);
+            expect(expense.sourceName, 'Hébergement');
+          } else if (expense is RecurringOccurrence) {
+            expect(expense.charge.sourceId, 4);
+            expect(expense.charge.sourceName, 'Hébergement');
+          }
+        }
+        final january = await store!.readMonth(DateTime.utc(2027, 1));
+        expect(january.preorders.single.name, 'Précommande janvier');
+        expect(january.preorders.single.sourceId, 4);
+        expect(january.preorders.single.sourceName, 'Hébergement');
+        expect(january.totalCents(includePreorders: true), BigInt.from(1100));
+      }
+
+      await expectLedger();
+
+      expect(await store!.setSourceFavorite(4, isFavorite: true), isTrue);
+      await store!.close();
+      store = null;
+      store = await openLegacy();
+
+      final reopened = await store!.listSources();
+      expect(reopened.first.id, 4);
+      expect(reopened.first.isFavorite, isTrue);
+      expect(await store!.loadSourceLogo(logoId), bytes);
+      await expectLedger();
+    },
+  );
+
+  test('pins logo-free and built-in sources until unpinned', () async {
+    final zulu = await store!.createSource('Zulu');
+    final alfa = await store!.createSource('Alfa');
+    final marche = await store!.createSource('Marché');
+    expect(
+      (await store!.listSources()).map((source) => source.name),
+      <String>[
+        'Alfa',
+        'Marché',
+        'Zulu',
+        'Netflix',
+        'Spotify',
+        'YouTube Premium',
+      ],
+    );
+
+    expect(await store!.setSourceFavorite(zulu.id, isFavorite: true), isTrue);
+    expect(
+      await store!.setSourceFavorite(
+        BuiltInExpenseSource.spotify.id,
+        isFavorite: true,
+      ),
+      isTrue,
+    );
+    var sources = await store!.listSources();
+    expect(sources.map((source) => source.name), <String>[
+      'Zulu',
+      'Spotify',
+      'Alfa',
+      'Marché',
+      'Netflix',
+      'YouTube Premium',
+    ]);
+    expect(sources.take(2).every((source) => source.isFavorite), isTrue);
+    expect(sources.skip(2).every((source) => !source.isFavorite), isTrue);
+    expect(
+      sources.singleWhere((source) => source.name == 'Zulu').isFavorite,
+      isTrue,
+    );
+    expect(
+      sources.singleWhere((source) => source.name == 'Spotify').isBuiltIn,
+      isTrue,
+    );
+
+    final catalogBeforeMissingWrite = <(int, String, bool, bool)>[
+      for (final source in sources)
+        (source.id, source.name, source.isBuiltIn, source.isFavorite),
+    ];
+    expect(await store!.setSourceFavorite(999, isFavorite: true), isFalse);
+    expect(
+      <(int, String, bool, bool)>[
+        for (final source in await store!.listSources())
+          (source.id, source.name, source.isBuiltIn, source.isFavorite),
+      ],
+      catalogBeforeMissingWrite,
+    );
+
+    await store!.close();
+    store = await PaymentStore.open(
+      factory: databaseFactoryFfi,
+      path: databasePath,
+    );
+
+    sources = await store!.listSources();
+    expect(sources.map((source) => source.name), <String>[
+      'Zulu',
+      'Spotify',
+      'Alfa',
+      'Marché',
+      'Netflix',
+      'YouTube Premium',
+    ]);
+    expect(sources.first.isFavorite, isTrue);
+
+    expect(
+      await store!.setSourceFavorite(
+        BuiltInExpenseSource.spotify.id,
+        isFavorite: false,
+      ),
+      isTrue,
+    );
+    await store!.close();
+    store = await PaymentStore.open(
+      factory: databaseFactoryFfi,
+      path: databasePath,
+    );
+
+    sources = await store!.listSources();
+    expect(sources.map((source) => source.name), <String>[
+      'Zulu',
+      'Alfa',
+      'Marché',
+      'Netflix',
+      'Spotify',
+      'YouTube Premium',
+    ]);
+    expect(sources.first.id, zulu.id);
+    expect(
+      sources.singleWhere((source) => source.id == alfa.id).isFavorite,
+      isFalse,
+    );
+    expect(
+      sources.singleWhere(
+        (source) => source.id == BuiltInExpenseSource.spotify.id,
+      ).isFavorite,
+      isFalse,
+    );
+    expect(
+      sources.singleWhere((source) => source.id == marche.id).isBuiltIn,
+      isFalse,
     );
   });
 }
@@ -1429,6 +1720,7 @@ Future<void> _createLegacyDatabase({
   required List<Map<String, Object?>> payments,
   List<Map<String, Object?>> recurring = const <Map<String, Object?>>[],
   List<Map<String, Object?>> sources = const <Map<String, Object?>>[],
+  List<Map<String, Object?>> logos = const <Map<String, Object?>>[],
   bool? includePreorders,
   ThemeMode? themeMode,
 }) async {
@@ -1515,12 +1807,51 @@ CREATE TABLE expense_sources(
             'ALTER TABLE expense_sources ADD COLUMN logo_id TEXT',
           );
         }
+        if (schemaVersion >= 7) {
+          await database.execute('''
+CREATE TABLE selected_source_logos(
+  id TEXT NOT NULL PRIMARY KEY,
+  png BLOB NOT NULL
+)
+''');
+          await database.execute(
+            'CREATE INDEX expense_sources_logo_id '
+            'ON expense_sources(logo_id)',
+          );
+          const pruneUnreferencedLogo =
+              '''
+  DELETE FROM selected_source_logos
+  WHERE id = OLD.logo_id
+    AND NOT EXISTS (
+      SELECT 1 FROM expense_sources WHERE logo_id = OLD.logo_id
+    );
+''';
+          await database.execute('''
+CREATE TRIGGER prune_source_logo_after_update
+AFTER UPDATE OF logo_id ON expense_sources
+WHEN OLD.logo_id IS NOT NULL AND NEW.logo_id IS NOT OLD.logo_id
+BEGIN
+$pruneUnreferencedLogo
+END
+''');
+          await database.execute('''
+CREATE TRIGGER prune_source_logo_after_delete
+AFTER DELETE ON expense_sources
+WHEN OLD.logo_id IS NOT NULL
+BEGIN
+$pruneUnreferencedLogo
+END
+''');
+        }
       },
     ),
   );
   try {
     for (final source in sources) {
       await database.insert('expense_sources', source);
+    }
+    for (final logo in logos) {
+      await database.insert('selected_source_logos', logo);
     }
     for (final payment in payments) {
       await database.insert('payments', payment);
@@ -1543,6 +1874,11 @@ CREATE TABLE expense_sources(
   } finally {
     await database.close();
   }
+}
+
+Future<List<ExpenseSource>> _customSources(PaymentStore store) async {
+  final sources = await store.listSources();
+  return sources.where((source) => !source.isBuiltIn).toList();
 }
 
 String _civilDate(LedgerExpense expense) {

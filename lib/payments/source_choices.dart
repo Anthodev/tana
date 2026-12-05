@@ -23,32 +23,19 @@ class SourceChoices extends StatefulWidget {
 }
 
 class _SourceChoicesState extends State<SourceChoices> {
-  late Future<List<ExpenseSource>> _customSources;
+  late Future<List<ExpenseSource>> _sources;
 
   @override
   void initState() {
     super.initState();
-    _customSources = widget.store.listCustomSources();
+    _sources = widget.store.listSources();
   }
 
   @override
   Widget build(BuildContext context) {
     final cardHeight = _cardHeight(context);
-    final builtIns = [
-      for (final source in BuiltInExpenseSource.values)
-        PaymentChoice(
-          label: source.label,
-          icon: switch (source) {
-            BuiltInExpenseSource.netflix => Icons.movie_outlined,
-            BuiltInExpenseSource.spotify => Icons.graphic_eq,
-            BuiltInExpenseSource.youtubePremium => Icons.smart_display_outlined,
-          },
-          labelMaxLines: 2,
-          onPressed: () => widget.onSelected(source.source),
-        ),
-    ];
     return FutureBuilder<List<ExpenseSource>>(
-      future: _customSources,
+      future: _sources,
       builder: (context, snapshot) {
         final loading = snapshot.connectionState != ConnectionState.done;
         final sources = loading || snapshot.hasError
@@ -63,17 +50,7 @@ class _SourceChoicesState extends State<SourceChoices> {
               labelMaxLines: 2,
               onPressed: onManual,
             ),
-          for (final source in sources)
-            PaymentChoice(
-              label: source.name,
-              image: SourceLogoImage.resolve(
-                store: widget.store,
-                id: source.logoId,
-              ),
-              labelMaxLines: 2,
-              onPressed: () => widget.onSelected(source),
-            ),
-          ...builtIns,
+          for (final source in sources) _sourceChoice(context, source),
         ];
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -102,7 +79,7 @@ class _SourceChoicesState extends State<SourceChoices> {
                 padding: EdgeInsets.only(top: 10),
                 child: Text('Chargement des sources…'),
               ),
-            if (snapshot.hasError)
+            if (!loading && snapshot.hasError)
               Padding(
                 padding: const EdgeInsets.only(top: 10),
                 child: Column(
@@ -117,7 +94,7 @@ class _SourceChoicesState extends State<SourceChoices> {
                     HaloTextButton(
                       label: 'Réessayer',
                       onPressed: () => setState(() {
-                        _customSources = widget.store.listCustomSources();
+                        _sources = widget.store.listSources();
                       }),
                     ),
                   ],
@@ -127,6 +104,54 @@ class _SourceChoicesState extends State<SourceChoices> {
         );
       },
     );
+  }
+
+  Widget _sourceChoice(BuildContext context, ExpenseSource source) {
+    final choice = PaymentChoice(
+      label: source.name,
+      semanticsLabel: source.isFavorite
+          ? '${source.name}, source favorite'
+          : null,
+      icon: source.isBuiltIn ? _builtInIcon(source.id) : null,
+      image: source.isBuiltIn
+          ? null
+          : SourceLogoImage.resolve(store: widget.store, id: source.logoId),
+      labelMaxLines: 2,
+      onPressed: () => widget.onSelected(source),
+    );
+    if (!source.isFavorite) return choice;
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        choice,
+        Positioned(
+          top: 8,
+          right: 8,
+          child: IgnorePointer(
+            child: ExcludeSemantics(
+              child: Icon(
+                Icons.star,
+                size: 14,
+                color: HaloColors.of(context).dateInk,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  IconData? _builtInIcon(int id) {
+    for (final source in BuiltInExpenseSource.values) {
+      if (source.id != id) continue;
+      return switch (source) {
+        BuiltInExpenseSource.netflix => Icons.movie_outlined,
+        BuiltInExpenseSource.spotify => Icons.graphic_eq,
+        BuiltInExpenseSource.youtubePremium => Icons.smart_display_outlined,
+      };
+    }
+    return null;
   }
 
   double _cardHeight(BuildContext context) {
