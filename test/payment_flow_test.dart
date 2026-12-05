@@ -37,6 +37,13 @@ Finder _dialogAction(String label) => find.descendant(
   matching: find.widgetWithText(TextButton, label),
 );
 
+/// The Home month arrows are material_ui [Tooltip]s with their semantics
+/// excluded, so `find.byTooltip` (which reads the framework tooltip) misses
+/// them.
+Finder _monthStepButton(String label) => find.byWidgetPredicate(
+  (widget) => widget is Tooltip && widget.message == label,
+);
+
 const _debianAsset = 'assets/source_logos/debian-open-logo.png';
 const _jellyfinAsset = 'assets/source_logos/jellyfin-mark.png';
 
@@ -2697,15 +2704,17 @@ void main() {
         'Abonnement',
         'Netflix',
         '12,50\u00a0€',
-        'Récurrence',
         'Mensuelle',
         'Date du premier prélèvement',
         '31 janvier 2027',
-        'Échéance ce mois-ci',
+        'Échéance',
         '28 février 2027',
       ]) {
         expect(find.text(label), findsOneWidget);
       }
+      // The cadence row and the separate series-action group both read
+      // "Récurrence".
+      expect(find.text('Récurrence'), findsNWidgets(2));
       expect(find.text('Modifier'), findsNothing);
       expect(find.text(_deleteLabel), findsNothing);
       await app.systemBack();
@@ -2792,13 +2801,13 @@ void main() {
       'Abonnement',
       'Salle de sport',
       '45,00\u00a0€',
-      'Récurrence',
       'Annuelle',
       'Date du premier prélèvement',
-      'Échéance ce mois-ci',
+      'Échéance',
     ]) {
       expect(find.text(label), findsOneWidget);
     }
+    expect(find.text('Récurrence'), findsNWidgets(2));
     expect(find.text('1 mars 2027'), findsNWidgets(2));
     expect(find.text('Modifier'), findsNothing);
   }, initialNow: () => DateTime(2027, 2, 12));
@@ -2853,18 +2862,340 @@ void main() {
         'Paiement',
         'Assurance',
         '120,00\u00a0€',
-        'Récurrence',
         'Annuelle',
         'Date du paiement',
         '20 février 2027',
       ]) {
         expect(find.text(label), findsOneWidget);
       }
-      expect(find.text('Échéance ce mois-ci'), findsNothing);
+      expect(find.text('Récurrence'), findsNWidgets(2));
+      expect(find.text('Échéance'), findsNothing);
       expect(find.text('Modifier'), findsNothing);
       expect(find.text(_deleteLabel), findsNothing);
     },
     initialNow: () => DateTime(2027, 2, 12),
+  );
+
+  _flowTest(
+    'changes a recurring price, corrects a past due, and stops the series',
+    (app) async {
+      final tester = app.tester;
+      expect(find.text('Février 2026'), findsOneWidget);
+      await app.waitFor(find.text('Salle de sport'));
+      await tester.pumpAndSettle();
+      expect(find.text('12,00\u00a0€'), findsWidgets);
+
+      await app.tap('Salle de sport');
+      for (final label in [
+        'Retour',
+        'Abonnement',
+        'Salle de sport',
+        '10,00\u00a0€',
+        'Source',
+        'Studio',
+        'Mensuelle',
+        'Date du premier prélèvement',
+        '10 janvier 2026',
+        'Échéance',
+        '10 février 2026',
+        'Changer le montant',
+        'Arrêter la récurrence',
+      ]) {
+        expect(find.text(label), findsOneWidget);
+      }
+      expect(find.text('Récurrence'), findsNWidgets(2));
+      // The current due is today: its amount is not a historical correction.
+      expect(find.text('Corriger ce montant'), findsNothing);
+
+      await app.tap('Changer le montant');
+      expect(find.text('Changer le montant'), findsOneWidget);
+      expect(app.input.controller.text, isEmpty);
+      expect(find.text('Date d’effet'), findsOneWidget);
+      expect(find.text('10 février 2026'), findsOneWidget);
+      expect(
+        find.text(
+          'Le montant s’applique à partir de cette date, '
+          'jusqu’au prochain changement prévu.',
+        ),
+        findsOneWidget,
+      );
+
+      await app.tap('Date d’effet');
+      final picker = tester.widget<DatePickerDialog>(
+        find.byType(DatePickerDialog),
+      );
+      expect(picker.firstDate, DateTime(2026, 2, 10));
+      expect(picker.initialDate, DateTime(2026, 2, 10));
+      expect(picker.currentDate, DateTime(2026, 2, 10));
+      expect(picker.lastDate, DateTime(9999, 12, 31));
+      await app.tap('Annuler');
+
+      await app.enter('12,00');
+      await app.press('Enregistrer le montant');
+      await app.waitFor(find.text('14,00\u00a0€'));
+      await tester.pumpAndSettle();
+      expect(find.text('Février 2026'), findsOneWidget);
+      expect(find.text('12,00\u00a0€'), findsOneWidget);
+
+      await app.stepMonth('Mois précédent');
+      await app.waitFor(find.text('Janvier 2026'));
+      await app.waitFor(find.text('Salle de sport'));
+      await tester.pumpAndSettle();
+      expect(find.text('10,00\u00a0€'), findsNWidgets(2));
+
+      await app.tap('Salle de sport');
+      expect(find.text('Corriger ce montant'), findsOneWidget);
+      expect(find.text('Changer le montant'), findsOneWidget);
+      expect(find.text('Arrêter la récurrence'), findsOneWidget);
+      expect(
+        find.widgetWithText(HaloPrimaryButton, 'Corriger ce montant'),
+        findsOneWidget,
+      );
+      expect(
+        find.widgetWithText(TextButton, 'Changer le montant'),
+        findsOneWidget,
+      );
+      expect(
+        tester.getTopLeft(find.text('Corriger ce montant')).dy,
+        lessThan(tester.getTopLeft(find.text('Changer le montant')).dy),
+      );
+
+      await app.tap('Corriger ce montant');
+      expect(find.text('Échéance'), findsOneWidget);
+      expect(find.text('10 janvier 2026'), findsOneWidget);
+      expect(app.input.controller.text, '10,00');
+      expect(
+        find.text('Seul le montant de cette échéance sera corrigé.'),
+        findsOneWidget,
+      );
+      await app.systemBack();
+      await tester.pumpAndSettle();
+      expect(find.text('10,00\u00a0€'), findsOneWidget);
+      expect(
+        Focus.of(tester.element(find.text('Salle de sport'))).hasPrimaryFocus,
+        isTrue,
+      );
+
+      await app.tap('Corriger ce montant');
+      await app.enter('9,00');
+      await app.press('Enregistrer la correction');
+      final corrected = find.text('Montant corrigé.');
+      await app.waitFor(corrected);
+      await tester.pumpAndSettle();
+      expect(find.text('9,00\u00a0€'), findsOneWidget);
+      expect(
+        tester.getSemantics(corrected).flagsCollection.isLiveRegion,
+        isTrue,
+      );
+      expect(
+        Focus.of(tester.element(find.text('Salle de sport'))).hasPrimaryFocus,
+        isTrue,
+      );
+
+      await app.systemBack();
+      await app.waitFor(find.text('Janvier 2026'));
+      await tester.pumpAndSettle();
+      expect(find.text('9,00\u00a0€'), findsNWidgets(2));
+      expect(find.text('Salle de sport'), findsOneWidget);
+      expect(
+        Focus.of(tester.element(find.text('Janvier 2026'))).hasPrimaryFocus,
+        isTrue,
+      );
+
+      final binding = tester.binding;
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ]) {
+        binding.handleAppLifecycleStateChanged(state);
+      }
+      app.now = DateTime(2026, 3, 10);
+      for (final state in [
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        binding.handleAppLifecycleStateChanged(state);
+      }
+      await app.waitFor(find.text('Janvier 2026'));
+      await tester.pumpAndSettle();
+      expect(find.text('9,00\u00a0€'), findsNWidgets(2));
+
+      await app.stepMonth('Mois suivant');
+      await app.waitFor(find.text('Février 2026'));
+      await app.waitFor(find.text('14,00\u00a0€'));
+      await tester.pumpAndSettle();
+
+      await app.stepMonth('Mois suivant');
+      await app.waitFor(find.text('Mars 2026'));
+      await app.waitFor(find.text('42,00\u00a0€'));
+      await tester.pumpAndSettle();
+
+      await app.tap('Salle de sport');
+      expect(find.text('Échéance'), findsOneWidget);
+      expect(find.text('10 mars 2026'), findsOneWidget);
+      expect(find.text('12,00\u00a0€'), findsOneWidget);
+      expect(find.text('Corriger ce montant'), findsNothing);
+      expect(find.text('Changer le montant'), findsOneWidget);
+      expect(find.text('Arrêter la récurrence'), findsOneWidget);
+
+      await app.tap('Arrêter la récurrence');
+      expect(find.text('Date d’effet'), findsOneWidget);
+      expect(find.text('10 mars 2026'), findsOneWidget);
+      expect(
+        find.text(
+          'Les échéances à partir de cette date seront retirées. '
+          'Les précédentes restent dans l’historique.',
+        ),
+        findsOneWidget,
+      );
+      await app.tap('Retour');
+      await tester.pumpAndSettle();
+      expect(find.text('Arrêter la récurrence'), findsOneWidget);
+      expect(find.text('Fin de la récurrence'), findsNothing);
+
+      await app.tap('Arrêter la récurrence');
+      await app.execute('''
+        CREATE TRIGGER reject_test_recurring_update
+        BEFORE UPDATE ON recurring_charges
+        BEGIN SELECT RAISE(ABORT, 'test rejection'); END
+      ''');
+      const saveError = 'Impossible d’enregistrer la modification.';
+      await app.press('Confirmer l’arrêt');
+      await app.waitFor(find.text(saveError));
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSemantics(find.text(saveError)).flagsCollection.isLiveRegion,
+        isTrue,
+      );
+      expect(find.text('10 mars 2026'), findsOneWidget);
+      expect(find.text('Confirmer l’arrêt'), findsOneWidget);
+      expect(find.text('Arrêter la récurrence'), findsOneWidget);
+
+      await app.execute('DROP TRIGGER reject_test_recurring_update');
+      await app.press('Confirmer l’arrêt');
+      await app.waitFor(find.text('Mars 2026'));
+      await app.waitFor(find.text('Aucune ce mois-ci.'));
+      await tester.pumpAndSettle();
+      expect(find.text('Salle de sport'), findsNothing);
+      expect(find.text('30,00\u00a0€'), findsWidgets);
+      expect(find.text('Aucune ce mois-ci.'), findsOneWidget);
+
+      await app.stepMonth('Mois suivant');
+      await app.waitFor(find.text('Avril 2026'));
+      await app.waitFor(find.text('0,00\u00a0€'));
+      await tester.pumpAndSettle();
+      expect(find.text('Salle de sport'), findsNothing);
+      expect(find.text('Aucune ce mois-ci.'), findsOneWidget);
+      expect(find.text('Aucune précommande ce mois-ci.'), findsOneWidget);
+
+      app.now = DateTime(2026, 2, 10);
+      await app.relaunch();
+      await app.waitFor(find.text('14,00\u00a0€'));
+      await tester.pumpAndSettle();
+      expect(find.text('Février 2026'), findsOneWidget);
+      expect(find.text('Salle de sport'), findsOneWidget);
+
+      await app.stepMonth('Mois précédent');
+      await app.waitFor(find.text('Janvier 2026'));
+      await app.waitFor(find.text('Salle de sport'));
+      await tester.pumpAndSettle();
+      expect(find.text('9,00\u00a0€'), findsNWidgets(2));
+
+      await app.tap('Salle de sport');
+      expect(find.text('Source'), findsOneWidget);
+      expect(find.text('Studio'), findsOneWidget);
+      expect(find.text('Échéance'), findsOneWidget);
+      expect(find.text('Fin de la récurrence'), findsOneWidget);
+      expect(find.text('10 mars 2026'), findsOneWidget);
+      expect(find.text('9,00\u00a0€'), findsOneWidget);
+      expect(find.text('10 janvier 2026'), findsNWidgets(2));
+      expect(find.text('Corriger ce montant'), findsOneWidget);
+      // The scheduled end still leaves the unposted February due eligible for
+      // a price change, but the series can no longer be stopped again.
+      expect(find.text('Changer le montant'), findsOneWidget);
+      expect(find.text('Arrêter la récurrence'), findsNothing);
+      await app.systemBack();
+      await tester.pumpAndSettle();
+
+      await app.stepMonth('Mois suivant');
+      await app.waitFor(find.text('Février 2026'));
+      await app.waitFor(find.text('14,00\u00a0€'));
+      await app.stepMonth('Mois suivant');
+      await app.waitFor(find.text('Mars 2026'));
+      await app.waitFor(find.text('Aucune ce mois-ci.'));
+      await tester.pumpAndSettle();
+      expect(find.text('Salle de sport'), findsNothing);
+      expect(find.text('30,00\u00a0€'), findsWidgets);
+    },
+    initialNow: () => DateTime(2026, 2, 10),
+    seed: _seedRecurringHistory,
+  );
+
+  _flowTest(
+    'clamps a stale effective date and keeps the action draft on errors',
+    (app) async {
+      final tester = app.tester;
+      await app.tap('Salle de sport');
+      await app.tap('Changer le montant');
+      expect(find.text('10 février 2026'), findsOneWidget);
+
+      app.now = DateTime(2026, 3, 20);
+      await app.tap('Date d’effet');
+      final picker = tester.widget<DatePickerDialog>(
+        find.byType(DatePickerDialog),
+      );
+      expect(picker.firstDate, DateTime(2026, 3, 20));
+      expect(picker.initialDate, DateTime(2026, 3, 20));
+      expect(picker.currentDate, DateTime(2026, 3, 20));
+      await app.tap('Annuler');
+      expect(find.text('10 février 2026'), findsOneWidget);
+
+      await app.press('Enregistrer le montant');
+      await tester.pumpAndSettle();
+      expect(find.text('Choisissez une date d’effet valide.'), findsOneWidget);
+      expect(
+        tester
+            .getSemantics(find.text('Choisissez une date d’effet valide.'))
+            .flagsCollection
+            .isLiveRegion,
+        isTrue,
+      );
+      await app.tap('Retour');
+      await tester.pumpAndSettle();
+      expect(find.text('Échéance'), findsOneWidget);
+      expect(find.text('10 février 2026'), findsOneWidget);
+    },
+    initialNow: () => DateTime(2026, 2, 10),
+    seed: _seedRecurringHistory,
+  );
+
+  _flowTest(
+    'enables correction when the day rolls over while detail stays open',
+    (app) async {
+      final tester = app.tester;
+      await app.tap('Salle de sport');
+      expect(find.text('Échéance'), findsOneWidget);
+      expect(find.text('10 février 2026'), findsOneWidget);
+      expect(find.text('Corriger ce montant'), findsNothing);
+      expect(find.text('Changer le montant'), findsOneWidget);
+
+      app.now = DateTime(2026, 2, 11);
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Corriger ce montant'), findsOneWidget);
+      expect(find.text('10 février 2026'), findsOneWidget);
+      expect(find.text('Changer le montant'), findsOneWidget);
+      expect(find.text('Arrêter la récurrence'), findsOneWidget);
+      expect(
+        Focus.of(tester.element(find.text('Salle de sport'))).hasPrimaryFocus,
+        isTrue,
+      );
+    },
+    initialNow: () => DateTime(2026, 2, 10, 23, 59, 50),
+    seed: _seedRecurringHistory,
   );
 
   _flowTest('clears downstream drafts when switching type or service', (
@@ -3068,7 +3399,8 @@ void main() {
       await tester.pumpAndSettle();
       app.expectFold('0,00\u00a0€');
       expect(
-        Theme.of(tester.element(find.text('Total du mois'))).brightness,
+        Theme.of(tester.element(find.text('Total du mois en cours')))
+            .brightness,
         brightness,
       );
 
@@ -3438,6 +3770,29 @@ Future<void> _seedDecemberPreorders(PaymentStore store) async {
   }
 }
 
+Future<void> _seedRecurringHistory(PaymentStore store) async {
+  final studio = await store.createSource('Studio');
+  await store.addRecurringCharge(
+    kind: RecurringKind.subscription,
+    name: 'Salle de sport',
+    amountCents: 1000,
+    cadence: RecurrenceCadence.monthly,
+    firstChargeOn: DateTime(2026, 1, 10),
+    source: studio,
+  );
+  await store.addPayment(
+    name: 'Café',
+    amountCents: 200,
+    date: DateTime(2026, 2, 12),
+  );
+  await store.addPayment(
+    name: 'Vinyle',
+    amountCents: 3000,
+    date: DateTime(2026, 3, 15),
+    isPreorder: true,
+  );
+}
+
 Future<void> _seedDecemberPayments(PaymentStore store) async {
   await store.addPayment(
     name: 'Café',
@@ -3689,20 +4044,21 @@ void _flowTest(
         'tana_flow_test_',
       );
       final path = '${directory.path}/tana.db';
-      final store = await PaymentStore.open(
-        factory: databaseFactoryFfiNoIsolate,
-        path: path,
-      );
-      await seed?.call(store);
-      return _Flow(
+      final flow = _Flow(
         tester,
         directory,
         path,
-        store,
         initialNow?.call() ?? DateTime(2026, 12, 12),
         wrap: wrap,
         dashboardIconsClient: dashboardIconsClient,
       );
+      flow.store = await PaymentStore.open(
+        factory: databaseFactoryFfiNoIsolate,
+        path: path,
+        now: () => flow.now,
+      );
+      await seed?.call(flow.store);
+      return flow;
     }))!;
     try {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
@@ -3722,7 +4078,6 @@ class _Flow {
     this.tester,
     this.directory,
     this.path,
-    this.store,
     this.now, {
     this.wrap,
     this.dashboardIconsClient,
@@ -3731,7 +4086,7 @@ class _Flow {
   final WidgetTester tester;
   final Directory directory;
   final String path;
-  PaymentStore store;
+  late PaymentStore store;
   DateTime now;
   final Widget Function(Widget child)? wrap;
   DashboardIconsClient? dashboardIconsClient;
@@ -3764,7 +4119,11 @@ class _Flow {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
     store = (await tester.runAsync(
-      () => PaymentStore.open(factory: databaseFactoryFfiNoIsolate, path: path),
+      () => PaymentStore.open(
+        factory: databaseFactoryFfiNoIsolate,
+        path: path,
+        now: () => now,
+      ),
     ))!;
     await launch();
   }
@@ -3788,6 +4147,13 @@ class _Flow {
 
   Future<void> tap(String label) async {
     await press(label);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> stepMonth(String label) async {
+    final finder = _monthStepButton(label);
+    await tester.ensureVisible(finder);
+    await tester.tap(finder);
     await tester.pumpAndSettle();
   }
 
@@ -3896,7 +4262,7 @@ class _Flow {
 
   void expectFold(String amount) {
     expect(find.text('Décembre 2026').hitTestable(), findsOneWidget);
-    expect(find.text('Total du mois').hitTestable(), findsOneWidget);
+    expect(find.text('Total du mois en cours').hitTestable(), findsOneWidget);
     expect(find.text(amount).hitTestable(), findsWidgets);
     expect(find.text('Ajouter une dépense').hitTestable(), findsOneWidget);
   }

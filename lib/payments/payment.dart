@@ -38,18 +38,27 @@ class Payment extends LedgerExpense {
 }
 
 class RecurringOccurrence extends LedgerExpense {
-  const RecurringOccurrence({required this.charge, required this.date});
+  const RecurringOccurrence({
+    required this.charge,
+    required this.date,
+    required this.amountCents,
+    required this.sourceName,
+  });
 
+  /// Series metadata; the live catalog link is optional.
   final RecurringCharge charge;
   @override
   final DateTime date;
+  @override
+  final int amountCents;
+
+  /// Saved label for this dated row, not the series' current name.
+  final String? sourceName;
 
   @override
   int get id => charge.id;
   @override
   String get name => charge.name;
-  @override
-  int get amountCents => charge.amountCents;
 }
 
 class MonthExpenses {
