@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../halo/halo.dart';
 import 'payment.dart';
 import 'payment_format.dart';
+import 'payment_page_parts.dart';
 import 'payment_store.dart';
 import 'recurrence.dart';
 
@@ -72,18 +73,26 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
   bool _detailOpen = false;
   bool _settingsOpen = false;
   bool _restoreSettingsFocus = false;
+  bool _revealTitleAfterRecurringDetail = false;
   bool _focusRestoreScheduled = false;
   bool _includePreorders = true;
   bool _openInFlight = false;
   bool _foreground = true;
   bool _routeWasCurrent = true;
   DateTime? _month;
+
+  /// Month explicitly chosen by the reader; null follows the device month.
+  DateTime? _selectedMonth;
   MonthExpenses? _monthExpenses;
   Future<MonthExpenses>? _activeRead;
   Timer? _boundaryTimer;
   Timer? _savedTimer;
   bool _saved = false;
   final FocusNode _titleFocus = FocusNode(debugLabel: 'home-month-title');
+  final FocusNode _previousMonthFocus = FocusNode(
+    debugLabel: 'home-previous-month',
+  );
+  final FocusNode _nextMonthFocus = FocusNode(debugLabel: 'home-next-month');
   final FocusNode _settingsFocus = FocusNode(debugLabel: 'home-settings');
   bool _didRequestTitleFocus = false;
 
@@ -121,6 +130,18 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
       final focus = _restoreSettingsFocus ? _settingsFocus : _titleFocus;
       _restoreSettingsFocus = false;
       focus.requestFocus();
+      if (_revealTitleAfterRecurringDetail) {
+        _revealTitleAfterRecurringDetail = false;
+        final titleContext = focus == _titleFocus ? _titleFocus.context : null;
+        if (titleContext != null) {
+          unawaited(
+            Scrollable.ensureVisible(
+              titleContext,
+              alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+            ),
+          );
+        }
+      }
     });
   }
 
@@ -131,6 +152,8 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
     _savedTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _titleFocus.dispose();
+    _previousMonthFocus.dispose();
+    _nextMonthFocus.dispose();
     _settingsFocus.dispose();
     final store = _store;
     _store = null;
@@ -202,12 +225,16 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
     }
   }
 
-  Future<void> _readMonth({bool invalidate = false}) {
+  Future<void> _readMonth({bool invalidate = false, DateTime? stepTo}) {
     final store = _store;
     if (store == null || !mounted) {
       return Future<void>.value();
     }
-    final month = _monthOf(widget.now());
+    final liveMonth = _monthOf(widget.now());
+    final selected = stepTo == null
+        ? _selectedMonth
+        : (_isSameMonth(stepTo, liveMonth) ? null : stepTo);
+    final month = selected ?? liveMonth;
     final monthChanged =
         _month == null ||
         _month!.year != month.year ||
@@ -219,6 +246,7 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
     _activeRead = future;
     setState(() {
       _month = month;
+      _selectedMonth = selected;
       if (monthChanged || _monthExpenses == null || recovering || invalidate) {
         _monthExpenses = null;
         _loading = true;
@@ -226,6 +254,35 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
       _readingFailed = false;
     });
     return _completeRead(future);
+  }
+
+  DateTime _displayedMonth() {
+    return _selectedMonth ?? _month ?? _monthOf(widget.now());
+  }
+
+  bool _canStepMonth(int delta) {
+    if (_store == null) return false;
+    final displayed = _displayedMonth();
+    final target = DateTime(displayed.year, displayed.month + delta);
+    return target.year >= 1 && target.year <= 9999;
+  }
+
+  void _stepMonth(int delta) {
+    if (!_canStepMonth(delta)) return;
+    final displayed = _displayedMonth();
+    _readMonth(stepTo: DateTime(displayed.year, displayed.month + delta));
+  }
+
+  void _resetToCurrentMonth() {
+    if (_selectedMonth == null) return;
+    _selectedMonth = null;
+    _readMonth();
+    // The reset action disappears with the pin; keyboard focus must not be
+    // lost with it.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _titleFocus.requestFocus();
+    });
   }
 
   Future<void> _completeRead(Future<MonthExpenses> future) async {
@@ -317,7 +374,12 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
     if (store == null || _detailOpen) {
       return;
     }
+    if (expense is RecurringOccurrence &&
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
     _detailOpen = true;
+    if (expense is RecurringOccurrence) _revealTitleAfterRecurringDetail = true;
     try {
       await widget.onOpenExpense(
         store,
@@ -326,6 +388,7 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
       );
     } finally {
       _detailOpen = false;
+      if (mounted && _revealTitleAfterRecurringDetail) _scheduleFocusRestore();
     }
   }
 
@@ -360,7 +423,12 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
   @override
   Widget build(BuildContext context) {
     final colors = HaloColors.of(context);
-    final month = _month ?? _monthOf(widget.now());
+    final now = widget.now();
+    final month = _selectedMonth ?? _month ?? _monthOf(now);
+    final pinned = _selectedMonth != null;
+    // The clock, not the pin, decides whether the shown month is the calendar
+    // month: a pinned future month still becomes current on rollover.
+    final currentMonth = _isSameMonth(month, _monthOf(now));
     final data = _monthExpenses;
     final hasFailed = _openingFailed || _readingFailed;
     return HaloScaffold(
@@ -391,24 +459,94 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Focus(
-                      key: const ValueKey('home-month-title-focus'),
-                      focusNode: _titleFocus,
-                      child: Semantics(
-                        header: true,
-                        label: formatPaymentMonth(month),
-                        excludeSemantics: true,
-                        child: Text(
-                          formatPaymentMonth(month),
-                          style: HaloTypography.monthTitle(context, colors),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: <Widget>[
+                        Expanded(
+                          child: Focus(
+                            key: const ValueKey('home-month-title-focus'),
+                            focusNode: _titleFocus,
+                            child: Semantics(
+                              header: true,
+                              headingLevel: 1,
+                              liveRegion: true,
+                              label: formatPaymentMonth(month),
+                              excludeSemantics: true,
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: DecoratedBox(
+                                  key: const ValueKey('home-month-title-cue'),
+                                  decoration: currentMonth
+                                      ? BoxDecoration(
+                                          color: colors.isDark
+                                              ? colors.dateFace
+                                              : colors.haloBottom,
+                                          borderRadius: BorderRadius.circular(
+                                            7,
+                                          ),
+                                        )
+                                      : const BoxDecoration(),
+                                  child: Padding(
+                                    padding: currentMonth
+                                        ? const EdgeInsets.symmetric(
+                                            horizontal: 7,
+                                            vertical: 2,
+                                          )
+                                        : EdgeInsets.zero,
+                                    child: Text(
+                                      formatPaymentMonth(month),
+                                      style: HaloTypography.monthTitle(
+                                        context,
+                                        colors,
+                                      ).copyWith(
+                                        color: currentMonth
+                                            ? Colors.white
+                                            : colors.soft,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
                         ),
-                      ),
+                        if (pinned) ...<Widget>[
+                          _MonthIconButton(
+                            label: 'Mois en cours',
+                            icon: Icons.today_rounded,
+                            onPressed: _resetToCurrentMonth,
+                          ),
+                          const SizedBox(width: 2),
+                        ],
+                        const SizedBox(width: 4),
+                        _MonthIconButton(
+                          label: 'Mois précédent',
+                          icon: Icons.chevron_left_rounded,
+                          focusNode: _previousMonthFocus,
+                          onPressed: _canStepMonth(-1)
+                              ? () => _stepMonth(-1)
+                              : null,
+                        ),
+                        const SizedBox(width: 2),
+                        _MonthIconButton(
+                          label: 'Mois suivant',
+                          icon: Icons.chevron_right_rounded,
+                          focusNode: _nextMonthFocus,
+                          onPressed: _canStepMonth(1)
+                              ? () => _stepMonth(1)
+                              : null,
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 15),
                     if (hasFailed)
                       _ErrorPanel(onRetry: _retry)
                     else ...<Widget>[
-                      HaloEyebrow(text: 'Total du mois'),
+                      HaloEyebrow(
+                        text: currentMonth
+                            ? 'Total du mois en cours'
+                            : 'Total du mois',
+                      ),
                       const SizedBox(height: 2),
                       if (data == null && _loading)
                         Text(
@@ -489,6 +627,10 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
   }
 
   static DateTime _monthOf(DateTime date) => DateTime(date.year, date.month);
+
+  static bool _isSameMonth(DateTime a, DateTime b) {
+    return a.year == b.year && a.month == b.month;
+  }
 
   static bool _isForeground(AppLifecycleState? state) {
     return state != AppLifecycleState.paused &&
@@ -607,6 +749,64 @@ class _HomeHeader extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Icon-only Halo secondary control for the month block.
+class _MonthIconButton extends StatelessWidget {
+  const _MonthIconButton({
+    required this.label,
+    required this.icon,
+    required this.onPressed,
+    this.focusNode,
+  });
+
+  final String label;
+  final IconData icon;
+  final FocusNode? focusNode;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = HaloColors.of(context);
+    return MergeSemantics(
+      child: Semantics(
+        label: label,
+        child: Tooltip(
+          message: label,
+          excludeFromSemantics: true,
+          child: TextButton(
+            focusNode: focusNode,
+            onPressed: onPressed,
+            style:
+                paymentControlStyle(
+                  context,
+                  padding: EdgeInsets.zero,
+                  minHeight: 44,
+                ).copyWith(
+                  foregroundColor: WidgetStateProperty.resolveWith(
+                    (states) => states.contains(WidgetState.disabled)
+                        ? colors.soft
+                        : colors.dateInk,
+                  ),
+                  backgroundColor: WidgetStateProperty.resolveWith(
+                    (states) =>
+                        states.contains(WidgetState.hovered) ||
+                            states.contains(WidgetState.pressed)
+                        ? colors.dateFace
+                        : Colors.transparent,
+                  ),
+                  side: WidgetStateProperty.resolveWith(
+                    (states) => states.contains(WidgetState.focused)
+                        ? BorderSide(color: colors.focus, width: 2)
+                        : BorderSide.none,
+                  ),
+                ),
+            child: ExcludeSemantics(child: Icon(icon, size: 20)),
+          ),
+        ),
       ),
     );
   }

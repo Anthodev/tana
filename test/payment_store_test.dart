@@ -14,15 +14,18 @@ void main() {
 
   late Directory tempDirectory;
   late String databasePath;
+  late DateTime clock;
   PaymentStore? store;
 
   setUp(() async {
     sqfliteFfiInit();
     tempDirectory = await Directory.systemTemp.createTemp('tana_store_test_');
     databasePath = '${tempDirectory.path}/tana.db';
+    clock = DateTime(2026, 12, 5);
     store = await PaymentStore.open(
       factory: databaseFactoryFfi,
       path: databasePath,
+      now: () => clock,
     );
   });
 
@@ -176,7 +179,7 @@ void main() {
           expect(expense.sourceName, 'Fnac');
         } else if (expense is RecurringOccurrence) {
           expect(expense.charge.sourceId, fnac.id);
-          expect(expense.charge.sourceName, 'Fnac');
+          expect(expense.sourceName, 'Fnac');
         }
       }
       expect(linked.preorders.single.id, preorder.id);
@@ -201,9 +204,9 @@ void main() {
               (
                 expense.charge.id,
                 expense.charge.name,
-                expense.charge.amountCents,
+                expense.amountCents,
                 expense.charge.sourceId,
-                expense.charge.sourceName,
+                expense.sourceName,
               ),
         ];
       }
@@ -271,7 +274,7 @@ void main() {
       expect(recurringRows, hasLength(2));
       for (final occurrence in recurringRows) {
         expect(occurrence.charge.sourceId, isNull);
-        expect(occurrence.charge.sourceName, 'Fnac');
+        expect(occurrence.sourceName, 'Fnac');
       }
       expect(december.preorders.single.sourceId, isNull);
       expect(december.preorders.single.sourceName, 'Fnac');
@@ -1127,7 +1130,7 @@ void main() {
           expect(expense.sourceName, isNull);
         } else if (expense is RecurringOccurrence) {
           expect(expense.charge.sourceId, isNull);
-          expect(expense.charge.sourceName, isNull);
+          expect(expense.sourceName, isNull);
         }
       }
     }
@@ -1379,7 +1382,7 @@ END
           expect(expense.sourceName, 'Hébergement');
         } else if (expense is RecurringOccurrence) {
           expect(expense.charge.sourceId, 4);
-          expect(expense.charge.sourceName, 'Hébergement');
+          expect(expense.sourceName, 'Hébergement');
         }
       }
       final january = await store!.readMonth(DateTime.utc(2027, 1));
@@ -1575,7 +1578,7 @@ END
             expect(expense.sourceName, 'Hébergement');
           } else if (expense is RecurringOccurrence) {
             expect(expense.charge.sourceId, 4);
-            expect(expense.charge.sourceName, 'Hébergement');
+            expect(expense.sourceName, 'Hébergement');
           }
         }
         final january = await store!.readMonth(DateTime.utc(2027, 1));
@@ -1599,6 +1602,538 @@ END
       await expectLedger();
     },
   );
+
+  test('upgrading v8 preserves dated history through recurring changes and relaunch', () async {
+    final legacyPath = '${tempDirectory.path}/legacy_v8.db';
+    await _createLegacyDatabase(
+      path: legacyPath,
+      schemaVersion: 8,
+      payments: [
+        {
+          'id': 42,
+          'name': 'Poste',
+          'amount_cents': 200,
+          'paid_on': '2027-02-28',
+        },
+      ],
+      recurring: [
+        {
+          'id': 17,
+          'kind': 'subscription',
+          'name': 'Hébergement',
+          'amount_cents': 1000,
+          'cadence': 'monthly',
+          'first_charge_on': '2027-01-31',
+          'source_id': 4,
+          'source_name': 'Atelier',
+        },
+      ],
+      sources: [
+        {
+          'id': 4,
+          'name': 'Atelier',
+          'name_key': 'atelier',
+          'is_builtin': 0,
+          'is_favorite': 1,
+        },
+      ],
+      includePreorders: false,
+      themeMode: ThemeMode.dark,
+    );
+    clock = DateTime(2027, 2, 28, 23, 59);
+    Future<PaymentStore> openLegacy() => PaymentStore.open(
+      factory: databaseFactoryFfi,
+      path: legacyPath,
+      now: () => clock,
+    );
+    await store!.close();
+    store = await openLegacy();
+
+    final february = await store!.readMonth(DateTime.utc(2027, 2));
+    expect(february.expenses.map((expense) => expense.id), [42, 17]);
+    expect(february.totalCents(includePreorders: false), BigInt.from(1200));
+    expect(await store!.readIncludePreorders(), isFalse);
+    expect(await store!.readThemeMode(), ThemeMode.dark);
+    expect((await _customSources(store!)).single.isFavorite, isTrue);
+    await _withRawLedger(legacyPath, (raw) async {
+      expect(await _postedDues(raw), [(17, '2027-01-31', 1000, 'Atelier')]);
+      expect(await _postingCursors(raw), [(17, '2027-02-28')]);
+    });
+
+    await store!.changeRecurringAmount(
+      seriesId: 17,
+      effectiveOn: DateTime(2027, 4, 1),
+      amountCents: 1500,
+    );
+    final februaryDue = DateTime(2027, 2, 28, 12);
+    await store!.changeRecurringAmount(
+      seriesId: 17,
+      effectiveOn: februaryDue,
+      amountCents: 1100,
+    );
+    await store!.changeRecurringAmount(
+      seriesId: 17,
+      effectiveOn: februaryDue,
+      amountCents: 1200,
+    );
+
+    Future<void> expectMonth(
+      int month,
+      int day,
+      int amount, {
+      required int? sourceId,
+    }) async {
+      final ledger = await store!.readMonth(DateTime.utc(2027, month));
+      final occurrence = ledger.expenses.whereType<RecurringOccurrence>().single;
+      expect(occurrence.date, DateTime.utc(2027, month, day));
+      expect(occurrence.amountCents, amount);
+      expect(occurrence.sourceName, 'Atelier');
+      expect(occurrence.charge.sourceId, sourceId);
+      expect(
+        ledger.totalCents(includePreorders: false),
+        BigInt.from(amount + (month == 2 ? 200 : 0)),
+      );
+    }
+
+    await expectMonth(1, 31, 1000, sourceId: 4);
+    await expectMonth(2, 28, 1200, sourceId: 4);
+    await expectMonth(3, 31, 1200, sourceId: 4);
+    await expectMonth(4, 30, 1500, sourceId: 4);
+    final end = DateTime(2027, 4, 30);
+    for (final (effectiveOn, amountCents) in [
+      (end, 1800),
+      (DateTime(2027, 5, 1), 2000),
+    ]) {
+      await store!.changeRecurringAmount(
+        seriesId: 17,
+        effectiveOn: effectiveOn,
+        amountCents: amountCents,
+      );
+    }
+    await store!.endRecurringCharge(seriesId: 17, effectiveOn: end);
+    await expectMonth(3, 31, 1200, sourceId: 4);
+    for (final month in [4, 5]) {
+      expect((await store!.readMonth(DateTime(2027, month))).expenses, isEmpty);
+    }
+    await expectLater(
+      store!.endRecurringCharge(seriesId: 17, effectiveOn: end),
+      throwsStateError,
+    );
+    // The chosen date precedes the stop, but its next due is excluded.
+    await expectLater(
+      store!.changeRecurringAmount(
+        seriesId: 17,
+        effectiveOn: DateTime(2027, 4, 29),
+        amountCents: 1700,
+      ),
+      throwsArgumentError,
+    );
+    await expectLater(
+      store!.correctRecurringOccurrenceAmount(
+        seriesId: 17,
+        dueOn: februaryDue,
+        amountCents: 900,
+      ),
+      throwsArgumentError,
+    );
+    await expectLater(
+      store!.changeRecurringAmount(
+        seriesId: 17,
+        effectiveOn: DateTime(2027, 1, 31),
+        amountCents: 900,
+      ),
+      throwsArgumentError,
+    );
+    await store!.correctRecurringOccurrenceAmount(
+      seriesId: 17,
+      dueOn: DateTime(2027, 1, 31),
+      amountCents: 900,
+    );
+    await expectMonth(1, 31, 900, sourceId: 4);
+    await expectMonth(2, 28, 1200, sourceId: 4);
+    await _withRawLedger(legacyPath, (raw) async {
+      expect(await _postedDues(raw), [(17, '2027-01-31', 900, 'Atelier')]);
+      expect(await _scheduledPrices(raw), [
+        (17, '2027-02-28', 1200),
+        (17, '2027-04-01', 1500),
+      ]);
+    });
+
+    expect(await store!.deleteCustomSource(4), isTrue);
+    expect((await store!.createSource('atelier')).id, isNot(4));
+    await store!.close();
+    clock = DateTime(2027, 3, 1);
+    store = await openLegacy();
+    for (var pass = 0; pass < 2; pass++) {
+      expect((await store!.readMonth(DateTime(2027, 4))).expenses, isEmpty);
+      await expectMonth(2, 28, 1200, sourceId: null);
+      await expectMonth(1, 31, 900, sourceId: null);
+      await expectMonth(3, 31, 1200, sourceId: null);
+      expect((await store!.readMonth(DateTime(2027, 5))).expenses, isEmpty);
+    }
+    // Moving the clock back cannot project a second copy of a booked due or
+    // make its historical amount eligible for a series-wide change.
+    clock = DateTime(2027, 1, 30);
+    await expectLater(
+      store!.changeRecurringAmount(
+        seriesId: 17,
+        effectiveOn: februaryDue,
+        amountCents: 500,
+      ),
+      throwsArgumentError,
+    );
+    await expectMonth(2, 28, 1200, sourceId: null);
+    await _withRawLedger(legacyPath, (raw) async {
+      expect(await _postedDues(raw), [
+        (17, '2027-01-31', 900, 'Atelier'),
+        (17, '2027-02-28', 1200, 'Atelier'),
+      ]);
+      expect(await _postingCursors(raw), [(17, '2027-03-31')]);
+    });
+  });
+
+  test('adding a backdated series books its past dues before a ledger read', () async {
+    clock = DateTime(2027, 3, 31, 23, 59);
+    await store!.readMonth(clock);
+    final charge = await store!.addRecurringCharge(
+      kind: RecurringKind.payment,
+      name: 'Internet',
+      amountCents: 1600,
+      cadence: RecurrenceCadence.monthly,
+      firstChargeOn: DateTime(2027, 1, 31, 23),
+    );
+    await _withRawLedger(databasePath, (raw) async {
+      expect(await _postedDues(raw), [
+        (charge.id, '2027-01-31', 1600, null),
+        (charge.id, '2027-02-28', 1600, null),
+      ]);
+      expect(await _postingCursors(raw), [(charge.id, '2027-03-31')]);
+    });
+    final today = await store!.readMonth(clock);
+    expect(_civilDate(today.expenses.single), '2027-03-31');
+    expect(today.totalCents(includePreorders: true), BigInt.from(1600));
+  });
+
+  test('yearly projection applies a price and end to the actual clamped date', () async {
+    clock = DateTime(2027, 2, 28);
+    final charge = await store!.addRecurringCharge(
+      kind: RecurringKind.subscription,
+      name: 'Anniversaire',
+      amountCents: 1000,
+      cadence: RecurrenceCadence.yearly,
+      firstChargeOn: DateTime.utc(2024, 2, 29),
+    );
+    await store!.changeRecurringAmount(
+      seriesId: charge.id,
+      effectiveOn: DateTime(2027, 3, 1),
+      amountCents: 1200,
+    );
+    await store!.endRecurringCharge(
+      seriesId: charge.id,
+      effectiveOn: DateTime(2032, 2, 29),
+    );
+
+    final clamped = await store!.readMonth(DateTime.utc(2027, 2));
+    expect(_civilDate(clamped.expenses.single), '2027-02-28');
+    expect(clamped.expenses.single.amountCents, 1000);
+    final anniversary = await store!.readMonth(DateTime.utc(2028, 2));
+    expect(_civilDate(anniversary.expenses.single), '2028-02-29');
+    expect(anniversary.expenses.single.amountCents, 1200);
+    final endMonth = DateTime.utc(2032, 2);
+    expect((await store!.readMonth(endMonth)).expenses, isEmpty);
+
+    clock = DateTime(2032, 3, 1);
+    expect((await store!.readMonth(endMonth)).expenses, isEmpty);
+    final booked = await store!.readMonth(DateTime.utc(2027, 2));
+    expect(booked.expenses.single.amountCents, 1000);
+    await _withRawLedger(databasePath, (raw) async {
+      expect(await _postingCursors(raw), [(charge.id, null)]);
+      expect(
+        (await _postedDues(raw)).last,
+        (charge.id, '2031-02-28', 1200, null),
+      );
+    });
+  });
+
+  test('stopping before the first due clears the cursor without posting a due', () async {
+    clock = DateTime(2027, 1, 1);
+    final charge = await store!.addRecurringCharge(
+      kind: RecurringKind.subscription,
+      name: 'Report',
+      amountCents: 1000,
+      cadence: RecurrenceCadence.monthly,
+      firstChargeOn: DateTime(2027, 2, 28),
+    );
+    await store!.endRecurringCharge(seriesId: charge.id, effectiveOn: clock);
+
+    clock = DateTime(2027, 3, 1);
+    expect((await store!.readMonth(DateTime(2027, 2))).expenses, isEmpty);
+    await _withRawLedger(databasePath, (raw) async {
+      expect(await _postedDues(raw), isEmpty);
+      expect(await _postingCursors(raw), [(charge.id, null)]);
+    });
+  });
+
+  test('a stop cannot include a booked due even when the clock moves back', () async {
+    clock = DateTime(2027, 3, 1);
+    final charge = await store!.addRecurringCharge(
+      kind: RecurringKind.payment,
+      name: 'Internet',
+      amountCents: 1000,
+      cadence: RecurrenceCadence.monthly,
+      firstChargeOn: DateTime(2027, 1, 31),
+    );
+    clock = DateTime(2027, 2, 27);
+    await expectLater(
+      store!.endRecurringCharge(
+        seriesId: charge.id,
+        effectiveOn: DateTime(2027, 2, 28),
+      ),
+      throwsArgumentError,
+    );
+    final month = await store!.readMonth(clock);
+    final occurrence = month.expenses.single as RecurringOccurrence;
+    expect(occurrence.charge.endsOn, isNull);
+    expect(occurrence.amountCents, 1000);
+    await _withRawLedger(databasePath, (raw) async {
+      expect(await _postingCursors(raw), [(charge.id, '2027-03-31')]);
+    });
+  });
+
+  test('catch-up during a correction changes only the matching series and date', () async {
+    clock = DateTime(2027, 1, 1);
+    Future<RecurringCharge> addSeries(String name) => store!.addRecurringCharge(
+      kind: RecurringKind.payment,
+      name: name,
+      amountCents: 1000,
+      cadence: RecurrenceCadence.monthly,
+      firstChargeOn: DateTime(2027, 1, 31),
+    );
+    final first = await addSeries('Internet');
+    final second = await addSeries('Électricité');
+    clock = DateTime(2027, 3, 1);
+    await store!.correctRecurringOccurrenceAmount(
+      seriesId: first.id,
+      dueOn: DateTime(2027, 1, 31),
+      amountCents: 900,
+    );
+    await _withRawLedger(databasePath, (raw) async {
+      expect(await _postedDues(raw), [
+        (first.id, '2027-01-31', 900, null),
+        (first.id, '2027-02-28', 1000, null),
+      ]);
+      expect(await _postingCursors(raw), [
+        (first.id, '2027-03-31'),
+        (second.id, '2027-01-31'),
+      ]);
+    });
+    final january = await store!.readMonth(DateTime(2027, 1));
+    expect(january.expenses.map((expense) => (expense.id, expense.amountCents)), [
+      (first.id, 900),
+      (second.id, 1000),
+    ]);
+  });
+
+  test('recurring mutations reject invalid inputs and missing records', () async {
+    clock = DateTime(2027, 2, 28);
+    final charge = await store!.addRecurringCharge(
+      kind: RecurringKind.subscription,
+      name: 'Internet',
+      amountCents: 1000,
+      cadence: RecurrenceCadence.monthly,
+      firstChargeOn: DateTime(2027, 1, 31),
+    );
+    final pastDue = DateTime(2027, 1, 31);
+    final missingSeries = charge.id + 1;
+    await expectLater(
+      store!.changeRecurringAmount(
+        seriesId: charge.id,
+        effectiveOn: clock,
+        amountCents: 0,
+      ),
+      throwsArgumentError,
+    );
+    await expectLater(
+      store!.correctRecurringOccurrenceAmount(
+        seriesId: charge.id,
+        dueOn: pastDue,
+        amountCents: -1,
+      ),
+      throwsArgumentError,
+    );
+    await expectLater(
+      store!.endRecurringCharge(seriesId: charge.id, effectiveOn: pastDue),
+      throwsArgumentError,
+    );
+    await expectLater(
+      store!.endRecurringCharge(seriesId: charge.id, effectiveOn: DateTime(10000)),
+      throwsArgumentError,
+    );
+    await expectLater(
+      store!.changeRecurringAmount(
+        seriesId: missingSeries,
+        effectiveOn: clock,
+        amountCents: 1200,
+      ),
+      throwsStateError,
+    );
+    await expectLater(
+      store!.endRecurringCharge(seriesId: missingSeries, effectiveOn: clock),
+      throwsStateError,
+    );
+    await expectLater(
+      store!.correctRecurringOccurrenceAmount(
+        seriesId: missingSeries,
+        dueOn: pastDue,
+        amountCents: 900,
+      ),
+      throwsStateError,
+    );
+    await expectLater(
+      store!.correctRecurringOccurrenceAmount(
+        seriesId: charge.id,
+        dueOn: DateTime(2027, 1, 30),
+        amountCents: 900,
+      ),
+      throwsStateError,
+    );
+    await _withRawLedger(databasePath, (raw) async {
+      expect(await _postedDues(raw), [(charge.id, '2027-01-31', 1000, null)]);
+      expect(await _scheduledPrices(raw), isEmpty);
+      expect(await _postingCursors(raw), [(charge.id, '2027-02-28')]);
+    });
+  });
+
+  test('a mutation failure after catch-up rolls back dues, cursor and prices', () async {
+    clock = DateTime(2027, 1, 31);
+    final charge = await store!.addRecurringCharge(
+      kind: RecurringKind.subscription,
+      name: 'Internet',
+      amountCents: 1000,
+      cadence: RecurrenceCadence.monthly,
+      firstChargeOn: clock,
+    );
+    await store!.changeRecurringAmount(
+      seriesId: charge.id,
+      effectiveOn: DateTime(2027, 2, 28),
+      amountCents: 1200,
+    );
+    await _withRawLedger(databasePath, readOnly: false, (raw) async {
+      await raw.execute('''
+CREATE TRIGGER fail_price_after_posting
+BEFORE INSERT ON recurring_charge_prices
+WHEN EXISTS (
+  SELECT 1 FROM recurring_occurrences
+  WHERE series_id = NEW.series_id AND due_on = '2027-02-28'
+) AND EXISTS (
+  SELECT 1 FROM recurring_charges
+  WHERE id = NEW.series_id AND next_due_on = '2027-03-31'
+)
+BEGIN
+  SELECT RAISE(ABORT, 'price write failed after posting');
+END
+''');
+    });
+
+    clock = DateTime(2027, 3, 1);
+    Future<void> changePrice() => store!.changeRecurringAmount(
+      seriesId: charge.id,
+      effectiveOn: clock,
+      amountCents: 1500,
+    );
+    await expectLater(
+      changePrice(),
+      throwsA(
+        isA<DatabaseException>().having(
+          (error) => error.toString(),
+          'message',
+          contains('price write failed after posting'),
+        ),
+      ),
+    );
+    await _withRawLedger(databasePath, (raw) async {
+      expect(await _postedDues(raw), isEmpty);
+      expect(await _postingCursors(raw), [(charge.id, '2027-01-31')]);
+      expect(await _scheduledPrices(raw), [(charge.id, '2027-02-28', 1200)]);
+    });
+    await _withRawLedger(databasePath, readOnly: false, (raw) async {
+      await raw.execute('DROP TRIGGER fail_price_after_posting');
+    });
+    await changePrice();
+    final march = await store!.readMonth(DateTime(2027, 3));
+    expect(march.expenses.single.amountCents, 1500);
+    await _withRawLedger(databasePath, (raw) async {
+      expect(await _postedDues(raw), [
+        (charge.id, '2027-01-31', 1000, null),
+        (charge.id, '2027-02-28', 1200, null),
+      ]);
+      expect(await _postingCursors(raw), [(charge.id, '2027-03-31')]);
+      expect(await _scheduledPrices(raw), [
+        (charge.id, '2027-02-28', 1200),
+        (charge.id, '2027-03-01', 1500),
+      ]);
+    });
+  });
+
+  test('a later catch-up failure rolls back posted dues and cursors together', () async {
+    clock = DateTime(2000, 1, 1);
+    final first = await store!.addRecurringCharge(
+      kind: RecurringKind.subscription,
+      name: 'Premier',
+      amountCents: 1000,
+      cadence: RecurrenceCadence.monthly,
+      firstChargeOn: DateTime(2000, 1, 31),
+    );
+    final second = await store!.addRecurringCharge(
+      kind: RecurringKind.payment,
+      name: 'Deuxième',
+      amountCents: 500,
+      cadence: RecurrenceCadence.monthly,
+      firstChargeOn: DateTime(2022, 1, 31),
+    );
+    await _withRawLedger(databasePath, readOnly: false, (raw) async {
+      await raw.insert('recurring_charge_prices', {
+        'series_id': first.id,
+        'effective_on': '2022-02-28',
+        'amount_cents': 1200,
+      });
+      await raw.execute('''
+CREATE TRIGGER fail_second_cursor
+BEFORE UPDATE OF next_due_on ON recurring_charges
+WHEN OLD.id = ${second.id}
+BEGIN
+  SELECT RAISE(ABORT, 'cursor write failed');
+END
+''');
+    });
+
+    clock = DateTime(2022, 3, 1);
+    final month = DateTime.utc(2022, 2);
+    await expectLater(store!.readMonth(month), throwsA(isA<DatabaseException>()));
+    await _withRawLedger(databasePath, (raw) async {
+      expect(await _postedDues(raw), isEmpty);
+      expect(await _postingCursors(raw), [
+        (first.id, '2000-01-31'),
+        (second.id, '2022-01-31'),
+      ]);
+    });
+    await _withRawLedger(databasePath, readOnly: false, (raw) async {
+      await raw.execute('DROP TRIGGER fail_second_cursor');
+    });
+    final retried = await store!.readMonth(month);
+    expect(retried.expenses.map((expense) => expense.amountCents), [1200, 500]);
+    expect(retried.totalCents(includePreorders: false), BigInt.from(1700));
+    await _withRawLedger(databasePath, (raw) async {
+      final rows = await _postedDues(raw);
+      expect(rows, hasLength(268));
+      expect(rows.first, (first.id, '2000-01-31', 1000, null));
+      expect(rows, contains((first.id, '2022-02-28', 1200, null)));
+      expect(await _postingCursors(raw), [
+        (first.id, '2022-03-31'),
+        (second.id, '2022-03-31'),
+      ]);
+    });
+  });
 
   test('pins logo-free and built-in sources until unpinned', () async {
     final zulu = await store!.createSource('Zulu');
@@ -1843,6 +2378,12 @@ $pruneUnreferencedLogo
 END
 ''');
         }
+        if (schemaVersion >= 8) {
+          await database.execute(
+            'ALTER TABLE expense_sources ADD COLUMN is_favorite INTEGER '
+            'NOT NULL DEFAULT 0 CHECK(is_favorite IN (0, 1))',
+          );
+        }
       },
     ),
   );
@@ -1874,6 +2415,61 @@ END
   } finally {
     await database.close();
   }
+}
+
+Future<void> _withRawLedger(
+  String path,
+  Future<void> Function(Database) readOrWrite, {
+  bool readOnly = true,
+}) async {
+  final raw = await databaseFactoryFfi.openDatabase(
+    path,
+    options: OpenDatabaseOptions(singleInstance: false, readOnly: readOnly),
+  );
+  try {
+    await readOrWrite(raw);
+  } finally {
+    await raw.close();
+  }
+}
+
+Future<List<(int, String, int, String?)>> _postedDues(Database raw) async {
+  final rows = await raw.query('recurring_occurrences', orderBy: 'series_id, due_on');
+  return [
+    for (final row in rows)
+      (
+        row['series_id'] as int,
+        row['due_on'] as String,
+        row['amount_cents'] as int,
+        row['source_name'] as String?,
+      ),
+  ];
+}
+
+Future<List<(int, String?)>> _postingCursors(Database raw) async {
+  final rows = await raw.query(
+    'recurring_charges',
+    columns: ['id', 'next_due_on'],
+    orderBy: 'id',
+  );
+  return [
+    for (final row in rows) (row['id'] as int, row['next_due_on'] as String?),
+  ];
+}
+
+Future<List<(int, String, int)>> _scheduledPrices(Database raw) async {
+  final rows = await raw.query(
+    'recurring_charge_prices',
+    orderBy: 'series_id, effective_on',
+  );
+  return [
+    for (final row in rows)
+      (
+        row['series_id'] as int,
+        row['effective_on'] as String,
+        row['amount_cents'] as int,
+      ),
+  ];
 }
 
 Future<List<ExpenseSource>> _customSources(PaymentStore store) async {
