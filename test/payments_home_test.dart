@@ -22,6 +22,19 @@ import 'package:tana/settings/settings_page.dart';
 import 'package:tana/settings/source_logo_picker_page.dart';
 import 'package:tana/settings/sources_page.dart';
 
+/// The Home month controls are `material_ui` [Tooltip]s with their semantics
+/// excluded, so `find.byTooltip` (which reads the framework tooltip) misses
+/// them.
+Finder _monthControl(String label) => find.byWidgetPredicate(
+  (widget) => widget is Tooltip && widget.message == label,
+);
+
+/// Background painted behind the Home month title. Only the calendar month
+/// carries the solid indigo cue; every browsed month stays undecorated.
+BoxDecoration _monthTitleCue(WidgetTester tester) => tester
+    .widget<DecoratedBox>(find.byKey(const ValueKey('home-month-title-cue')))
+    .decoration as BoxDecoration;
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -662,6 +675,655 @@ void main() {
     await disposeApp(tester);
   });
 
+  testWidgets('browses adjacent months and resets to the live month', (
+    tester,
+  ) async {
+    setSurface(tester, const Size(390, 844));
+    await openTestStore(tester);
+    await tester.runAsync(() async {
+      await store!.addPayment(
+        name: 'Novembre',
+        amountCents: 900,
+        date: DateTime(2026, 11, 4),
+      );
+      await store!.addPayment(
+        name: 'Café',
+        amountCents: 1250,
+        date: DateTime(2026, 12, 12),
+      );
+      await store!.addPayment(
+        name: 'Janvier',
+        amountCents: 500,
+        date: DateTime(2027, 1, 6),
+      );
+    });
+
+    await tester.pumpWidget(
+      buildApp(
+        openStore: () async => store!,
+        now: () => DateTime(2026, 12, 12),
+      ),
+    );
+    await pumpUntilIdle(tester);
+    expect(find.text('Décembre 2026'), findsOneWidget);
+    expect(find.text('Total du mois en cours'), findsOneWidget);
+    expect(find.text('Café'), findsOneWidget);
+    expect(_monthControl('Mois en cours'), findsNothing);
+    expect(_monthTitleCue(tester).color, HaloColors.light.haloBottom);
+    expect(
+      tester.widget<Text>(find.text('Décembre 2026')).style!.color,
+      Colors.white,
+    );
+
+    await tester.tap(find.byIcon(Icons.chevron_left_rounded));
+    await pumpUntilIdle(tester);
+    expect(find.text('Novembre 2026'), findsOneWidget);
+    expect(find.text('Novembre'), findsOneWidget);
+    expect(find.text('Café'), findsNothing);
+    expect(find.text('9,00\u00a0€'), findsNWidgets(2));
+    expect(find.text('Total du mois en cours'), findsNothing);
+    expect(find.text('Total du mois'), findsOneWidget);
+    expect(
+      tester.widget<Text>(find.text('Novembre 2026')).style!.color,
+      HaloColors.light.soft,
+    );
+    expect(_monthTitleCue(tester).color, isNull);
+    expect(_monthControl('Mois en cours'), findsOneWidget);
+    expect(
+      tester.getBottomRight(find.text('Ajouter une dépense')).dy,
+      lessThanOrEqualTo(844),
+    );
+
+    // Stepping back onto the live month follows the clock again.
+    await tester.tap(find.byIcon(Icons.chevron_right_rounded));
+    await pumpUntilIdle(tester);
+    expect(find.text('Décembre 2026'), findsOneWidget);
+    expect(find.text('Café'), findsOneWidget);
+    expect(find.text('Total du mois en cours'), findsOneWidget);
+    expect(_monthControl('Mois en cours'), findsNothing);
+
+    await tester.tap(find.byIcon(Icons.chevron_right_rounded));
+    await pumpUntilIdle(tester);
+    expect(find.text('Janvier 2027'), findsOneWidget);
+    expect(find.text('Janvier'), findsOneWidget);
+    expect(find.text('5,00\u00a0€'), findsNWidgets(2));
+
+    await tester.tap(_monthControl('Mois en cours'));
+    await pumpUntilIdle(tester);
+    expect(find.text('Décembre 2026'), findsOneWidget);
+    expect(find.text('Café'), findsOneWidget);
+    expect(find.text('Novembre'), findsNothing);
+    expect(_monthControl('Mois en cours'), findsNothing);
+
+    await disposeApp(tester);
+  });
+
+  testWidgets('month controls keep focus, expose 44px targets and announce', (
+    tester,
+  ) async {
+    setSurface(tester, const Size(390, 844));
+    await openTestStore(tester);
+    final semantics = tester.ensureSemantics();
+
+    await tester.pumpWidget(
+      buildApp(
+        openStore: () async => store!,
+        now: () => DateTime(2026, 12, 12),
+      ),
+    );
+    await pumpUntilIdle(tester);
+
+    final heading = find.bySemanticsLabel('Décembre 2026');
+    expect(heading, findsOneWidget);
+    expect(find.byType(Tooltip), findsNWidgets(2));
+    expect(
+      tester
+          .getSemantics(heading)
+          .getSemanticsData()
+          .flagsCollection
+          .isLiveRegion,
+      isTrue,
+    );
+    expect(tester.getSemantics(heading).getSemanticsData().headingLevel, 1);
+
+    final previous = find.bySemanticsLabel('Mois précédent');
+    expect(previous, findsOneWidget);
+    expect(tester.getSize(previous).width, greaterThanOrEqualTo(44));
+    expect(tester.getSize(previous).height, greaterThanOrEqualTo(44));
+    final next = find.bySemanticsLabel('Mois suivant');
+    expect(next, findsOneWidget);
+    expect(tester.getSize(next).width, greaterThanOrEqualTo(44));
+    expect(tester.getSize(next).height, greaterThanOrEqualTo(44));
+
+    Tristate isFocused(Finder finder) => tester
+        .getSemantics(finder)
+        .getSemanticsData()
+        .flagsCollection
+        .isFocused;
+
+    final titleFocus = find.byKey(const ValueKey('home-month-title-focus'));
+    expect(tester.widget<Focus>(titleFocus).focusNode!.hasFocus, isTrue);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    expect(isFocused(previous), Tristate.isTrue);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await pumpUntilIdle(tester);
+    expect(find.text('Novembre 2026'), findsOneWidget);
+    expect(isFocused(previous), Tristate.isTrue);
+    expect(find.byType(Tooltip), findsNWidgets(3));
+
+    final reset = find.bySemanticsLabel('Mois en cours');
+    expect(reset, findsOneWidget);
+    expect(tester.getSize(reset).width, greaterThanOrEqualTo(44));
+    expect(tester.getSize(reset).height, greaterThanOrEqualTo(44));
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    expect(isFocused(next), Tristate.isTrue);
+
+    // The reset control sits immediately before the arrows.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pump();
+    expect(isFocused(previous), Tristate.isTrue);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pump();
+    expect(isFocused(reset), Tristate.isTrue);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await pumpUntilIdle(tester);
+    expect(find.text('Décembre 2026'), findsOneWidget);
+    expect(_monthControl('Mois en cours'), findsNothing);
+    expect(tester.widget<Focus>(titleFocus).focusNode!.hasFocus, isTrue);
+
+    await disposeApp(tester);
+    semantics.dispose();
+  });
+
+  testWidgets('a pinned month survives resume and month rollover', (
+    tester,
+  ) async {
+    setSurface(tester, const Size(390, 844));
+    await openTestStore(tester);
+    await tester.runAsync(() async {
+      await store!.addPayment(
+        name: 'Novembre',
+        amountCents: 900,
+        date: DateTime(2026, 11, 4),
+      );
+    });
+
+    var now = DateTime(2026, 12, 31, 23, 59, 59);
+    await tester.pumpWidget(
+      buildApp(openStore: () async => store!, now: () => now),
+    );
+    await pumpUntilIdle(tester);
+    await tester.tap(find.byIcon(Icons.chevron_left_rounded));
+    await pumpUntilIdle(tester);
+    expect(find.text('Novembre 2026'), findsOneWidget);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await pumpUntilIdle(tester);
+    expect(find.text('Novembre 2026'), findsOneWidget);
+
+    // The device month rolls over, but the pinned month must stay.
+    now = DateTime(2027, 1, 1, 0, 0, 1);
+    await tester.pump(const Duration(seconds: 2));
+    await pumpUntilIdle(tester);
+    expect(find.text('Novembre 2026'), findsOneWidget);
+    expect(find.text('Décembre 2026'), findsNothing);
+
+    await tester.tap(_monthControl('Mois en cours'));
+    await pumpUntilIdle(tester);
+    expect(find.text('Janvier 2027'), findsOneWidget);
+    expect(find.text('Novembre 2026'), findsNothing);
+
+    await disposeApp(tester);
+  });
+
+  testWidgets('a pinned future month stays pinned when the clock reaches it', (
+    tester,
+  ) async {
+    setSurface(tester, const Size(390, 844));
+    await openTestStore(tester);
+    await tester.runAsync(() async {
+      await store!.addPayment(
+        name: 'Janvier',
+        amountCents: 500,
+        date: DateTime(2027, 1, 4),
+      );
+      await store!.addPayment(
+        name: 'Février',
+        amountCents: 700,
+        date: DateTime(2027, 2, 3),
+      );
+    });
+
+    var now = DateTime(2026, 12, 31, 23, 59, 59);
+    await tester.pumpWidget(
+      buildApp(openStore: () async => store!, now: () => now),
+    );
+    await pumpUntilIdle(tester);
+    expect(find.text('Décembre 2026'), findsOneWidget);
+    expect(find.text('Total du mois en cours'), findsOneWidget);
+    expect(
+      tester.widget<Text>(find.text('Décembre 2026')).style!.color,
+      Colors.white,
+    );
+    expect(_monthTitleCue(tester).color, HaloColors.light.haloBottom);
+
+    await tester.tap(find.byIcon(Icons.chevron_right_rounded));
+    await pumpUntilIdle(tester);
+    expect(find.text('Janvier 2027'), findsOneWidget);
+    expect(find.text('Janvier'), findsOneWidget);
+    expect(_monthControl('Mois en cours'), findsOneWidget);
+    expect(find.text('Total du mois en cours'), findsNothing);
+    expect(find.text('Total du mois'), findsOneWidget);
+    expect(
+      tester.widget<Text>(find.text('Janvier 2027')).style!.color,
+      HaloColors.light.soft,
+    );
+    expect(_monthTitleCue(tester).color, isNull);
+
+    // The clock enters the pinned month: the pin must survive the rollover.
+    now = DateTime(2027, 1, 1, 0, 0, 1);
+    await tester.pump(const Duration(seconds: 2));
+    await pumpUntilIdle(tester);
+    expect(find.text('Janvier 2027'), findsOneWidget);
+    expect(find.text('Février 2027'), findsNothing);
+    expect(_monthControl('Mois en cours'), findsOneWidget);
+    // The eyebrow, not only the color, marks the calendar month.
+    expect(find.text('Total du mois en cours'), findsOneWidget);
+    expect(find.text('Total du mois'), findsNothing);
+    expect(
+      tester.widget<Text>(find.text('Janvier 2027')).style!.color,
+      Colors.white,
+    );
+    // The solid cue belongs to the calendar month even while the pin keeps
+    // the arrows in place.
+    expect(_monthTitleCue(tester).color, HaloColors.light.haloBottom);
+
+    // A later rollover still keeps the same pinned month.
+    now = DateTime(2027, 2, 1, 0, 0, 1);
+    await tester.pump(const Duration(days: 32));
+    await pumpUntilIdle(tester);
+    expect(find.text('Janvier 2027'), findsOneWidget);
+    expect(find.text('Février 2027'), findsNothing);
+    expect(_monthControl('Mois en cours'), findsOneWidget);
+    expect(find.text('Total du mois en cours'), findsNothing);
+    expect(find.text('Total du mois'), findsOneWidget);
+    expect(
+      tester.widget<Text>(find.text('Janvier 2027')).style!.color,
+      HaloColors.light.soft,
+    );
+    expect(_monthTitleCue(tester).color, isNull);
+
+    await tester.tap(_monthControl('Mois en cours'));
+    await pumpUntilIdle(tester);
+    expect(find.text('Février 2027'), findsOneWidget);
+    expect(find.text('Février'), findsOneWidget);
+    expect(find.text('Janvier'), findsNothing);
+    expect(_monthControl('Mois en cours'), findsNothing);
+    expect(find.text('Total du mois en cours'), findsOneWidget);
+    expect(
+      tester.widget<Text>(find.text('Février 2027')).style!.color,
+      Colors.white,
+    );
+    expect(_monthTitleCue(tester).color, HaloColors.light.haloBottom);
+
+    await disposeApp(tester);
+  });
+
+  testWidgets('a pinned month survives a failed read and its retry', (
+    tester,
+  ) async {
+    setSurface(tester, const Size(390, 844));
+    final gate = _ReadGate();
+    await openBrokenTestStore(tester, gate);
+
+    await tester.pumpWidget(
+      buildApp(
+        openStore: () async => store!,
+        now: () => DateTime(2026, 12, 12),
+      ),
+    );
+    await pumpUntilIdle(tester);
+    expect(find.text('Impossible de charger les dépenses.'), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.chevron_left_rounded));
+    await pumpUntilIdle(tester);
+    expect(find.text('Novembre 2026'), findsOneWidget);
+    expect(_monthControl('Mois en cours'), findsOneWidget);
+
+    await tester.runAsync(() async {
+      final raw = await databaseFactoryFfi.openDatabase(
+        '${tempDirectory!.path}/tana.db',
+      );
+      await raw.execute('ALTER TABLE payments ADD COLUMN amount_cents INTEGER');
+      await raw.close();
+    });
+
+    await tester.tap(find.text('Réessayer'));
+    await pumpUntilIdle(tester);
+    expect(find.text('Novembre 2026'), findsOneWidget);
+    expect(find.text('0,00\u00a0€'), findsOneWidget);
+    expect(_monthControl('Mois en cours'), findsOneWidget);
+
+    await disposeApp(tester);
+  });
+
+  testWidgets('a pinned month keeps its rows after an add save', (
+    tester,
+  ) async {
+    setSurface(tester, const Size(390, 844));
+    await openTestStore(tester);
+    await tester.runAsync(() async {
+      await store!.addPayment(
+        name: 'Novembre',
+        amountCents: 900,
+        date: DateTime(2026, 11, 4),
+      );
+      await store!.addPayment(
+        name: 'Café',
+        amountCents: 1250,
+        date: DateTime(2026, 12, 12),
+      );
+    });
+
+    final addResult = Completer<bool?>();
+    await tester.pumpWidget(
+      buildApp(
+        openStore: () async => store!,
+        now: () => DateTime(2026, 12, 12),
+        onAddPayment: (_) => addResult.future,
+      ),
+    );
+    await pumpUntilIdle(tester);
+    await tester.tap(find.byIcon(Icons.chevron_left_rounded));
+    await pumpUntilIdle(tester);
+    expect(find.text('9,00\u00a0€'), findsNWidgets(2));
+
+    await tester.tap(find.text('Ajouter une dépense'));
+    await tester.pump();
+    await tester.runAsync(() async {
+      await store!.addPayment(
+        name: 'Train',
+        amountCents: 800,
+        date: DateTime(2026, 12, 12),
+      );
+    });
+    addResult.complete(true);
+    await pumpUntilIdle(tester);
+
+    expect(find.text('Novembre 2026'), findsOneWidget);
+    expect(find.text('Train'), findsNothing);
+    expect(find.text('9,00\u00a0€'), findsNWidgets(2));
+
+    await tester.tap(_monthControl('Mois en cours'));
+    await pumpUntilIdle(tester);
+    expect(find.text('Décembre 2026'), findsOneWidget);
+    expect(find.text('Train'), findsOneWidget);
+    expect(find.text('20,50\u00a0€'), findsOneWidget);
+
+    await disposeApp(tester);
+  });
+
+  testWidgets('a stale month read cannot replace a newer selection', (
+    tester,
+  ) async {
+    setSurface(tester, const Size(390, 844));
+    final gate = _ReadGate();
+    await openGatedStore(tester, gate);
+
+    await tester.runAsync(() async {
+      await store!.addPayment(
+        name: 'Novembre',
+        amountCents: 900,
+        date: DateTime(2026, 11, 4),
+      );
+      await store!.addPayment(
+        name: 'Café',
+        amountCents: 1250,
+        date: DateTime(2026, 12, 12),
+      );
+    });
+
+    await tester.pumpWidget(
+      buildApp(
+        openStore: () async => store!,
+        now: () => DateTime(2026, 12, 12),
+      ),
+    );
+    await pumpUntilIdle(tester);
+    expect(find.text('Café'), findsOneWidget);
+
+    gate.hold = true;
+    await tester.tap(find.byIcon(Icons.chevron_left_rounded));
+    await tester.pump();
+    await pumpUntilCaptures(tester, gate, 1);
+    expect(find.text('Novembre 2026'), findsOneWidget);
+    expect(find.text('Chargement…'), findsOneWidget);
+    expect(find.text('Café'), findsNothing);
+    expect(find.text('12,50\u00a0€'), findsNothing);
+
+    await tester.tap(find.byIcon(Icons.chevron_right_rounded));
+    await tester.pump();
+    await pumpUntilCaptures(tester, gate, 2);
+    expect(find.text('Décembre 2026'), findsOneWidget);
+    expect(find.text('Chargement…'), findsOneWidget);
+
+    // The newer December read applies first; the stale November one is
+    // ignored even though it resolves later.
+    expect(gate.releaseAt(1), isTrue);
+    await pumpUntilIdle(tester);
+    expect(find.text('Décembre 2026'), findsOneWidget);
+    expect(find.text('Café'), findsOneWidget);
+    expect(find.text('12,50\u00a0€'), findsNWidgets(2));
+
+    expect(gate.releaseAt(0), isTrue);
+    await pumpUntilIdle(tester);
+    expect(find.text('Décembre 2026'), findsOneWidget);
+    expect(find.text('Café'), findsOneWidget);
+    expect(find.text('Novembre'), findsNothing);
+    expect(find.text('Chargement…'), findsNothing);
+
+    await disposeApp(tester);
+  });
+
+  testWidgets('disables the previous arrow at the first supported month', (
+    tester,
+  ) async {
+    setSurface(tester, const Size(390, 844));
+    await openTestStore(tester);
+    final semantics = tester.ensureSemantics();
+
+    await tester.pumpWidget(
+      buildApp(openStore: () async => store!, now: () => DateTime(1, 1, 5)),
+    );
+    await pumpUntilIdle(tester);
+
+    expect(
+      find.bySemanticsLabel(formatPaymentMonth(DateTime(1, 1))),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .getSemantics(find.bySemanticsLabel('Mois précédent'))
+          .getSemanticsData()
+          .hasAction(SemanticsAction.tap),
+      isFalse,
+    );
+    expect(
+      tester
+          .getSemantics(find.bySemanticsLabel('Mois suivant'))
+          .getSemanticsData()
+          .hasAction(SemanticsAction.tap),
+      isTrue,
+    );
+
+    await disposeApp(tester);
+    semantics.dispose();
+  });
+
+  testWidgets('disables the next arrow at the last supported month', (
+    tester,
+  ) async {
+    setSurface(tester, const Size(390, 844));
+    await openTestStore(tester);
+    final semantics = tester.ensureSemantics();
+
+    await tester.pumpWidget(
+      buildApp(openStore: () async => store!, now: () => DateTime(9999, 12, 5)),
+    );
+    await pumpUntilIdle(tester);
+
+    expect(
+      find.bySemanticsLabel(formatPaymentMonth(DateTime(9999, 12))),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .getSemantics(find.bySemanticsLabel('Mois précédent'))
+          .getSemanticsData()
+          .hasAction(SemanticsAction.tap),
+      isTrue,
+    );
+    expect(
+      tester
+          .getSemantics(find.bySemanticsLabel('Mois suivant'))
+          .getSemanticsData()
+          .hasAction(SemanticsAction.tap),
+      isFalse,
+    );
+
+    await disposeApp(tester);
+    semantics.dispose();
+  });
+
+  testWidgets('month navigation fits a 320x640 screen', (tester) async {
+    setSurface(tester, const Size(320, 640));
+    await openTestStore(tester);
+    await tester.runAsync(() async {
+      await store!.addPayment(
+        name: 'Café',
+        amountCents: 1250,
+        date: DateTime(2026, 6, 12),
+      );
+    });
+
+    await tester.pumpWidget(
+      buildApp(openStore: () async => store!, now: () => DateTime(2026, 6, 12)),
+    );
+    await pumpUntilIdle(tester);
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('Juin 2026'), findsOneWidget);
+    expect(
+      tester.getBottomRight(find.text('12,50\u00a0€').first).dy,
+      lessThanOrEqualTo(640),
+    );
+    expect(
+      tester.getBottomRight(find.text('Ajouter une dépense')).dy,
+      lessThanOrEqualTo(640),
+    );
+
+    final eyebrowTop = tester
+        .getTopLeft(find.text('Total du mois en cours'))
+        .dy;
+
+    await tester.tap(find.byIcon(Icons.chevron_left_rounded));
+    await pumpUntilIdle(tester);
+    expect(tester.takeException(), isNull);
+    expect(find.text('Mai 2026'), findsOneWidget);
+    expect(find.text('Total du mois en cours'), findsNothing);
+    expect(find.text('Total du mois'), findsOneWidget);
+    final reset = _monthControl('Mois en cours');
+    expect(reset, findsOneWidget);
+    // The reset control lives in the heading row, never in a block of its own.
+    expect(
+      tester.getCenter(reset).dy,
+      tester.getCenter(find.byIcon(Icons.chevron_left_rounded)).dy,
+    );
+    // The test font wraps the title when the reset appears, so the month block
+    // may grow by at most one wrapped line, never by a 44 px control row.
+    expect(
+      tester.getTopLeft(find.text('Total du mois')).dy - eyebrowTop,
+      lessThan(24),
+    );
+    expect(
+      tester.getBottomRight(find.text('Ajouter une dépense')).dy,
+      lessThanOrEqualTo(640),
+    );
+
+    await disposeApp(tester);
+  });
+
+  testWidgets('resetting the month keeps the total and arrows in place', (
+    tester,
+  ) async {
+    setSurface(tester, const Size(390, 844));
+    await openTestStore(tester);
+
+    await tester.pumpWidget(
+      buildApp(openStore: () async => store!, now: () => DateTime(2026, 6, 12)),
+    );
+    await pumpUntilIdle(tester);
+    expect(find.text('Juin 2026'), findsOneWidget);
+
+    final eyebrowTop = tester
+        .getTopLeft(find.text('Total du mois en cours'))
+        .dy;
+    final nextRight = tester
+        .getRect(find.byIcon(Icons.chevron_right_rounded))
+        .right;
+
+    await tester.tap(find.byIcon(Icons.chevron_left_rounded));
+    await pumpUntilIdle(tester);
+    expect(find.text('Mai 2026'), findsOneWidget);
+    expect(_monthControl('Mois en cours'), findsOneWidget);
+    expect(tester.getTopLeft(find.text('Total du mois')).dy, eyebrowTop);
+    expect(
+      tester.getRect(find.byIcon(Icons.chevron_right_rounded)).right,
+      nextRight,
+    );
+
+    await disposeApp(tester);
+  });
+
+  testWidgets('pinned month heading survives large text at 320x640', (
+    tester,
+  ) async {
+    setSurface(tester, const Size(320, 640));
+    await openTestStore(tester);
+
+    await tester.pumpWidget(
+      buildApp(
+        openStore: () async => store!,
+        now: () => DateTime(2026, 6, 12),
+        textScale: 1.3,
+      ),
+    );
+    await pumpUntilIdle(tester);
+
+    await tester.tap(find.byIcon(Icons.chevron_left_rounded));
+    await pumpUntilIdle(tester);
+    expect(tester.takeException(), isNull);
+    expect(find.text('Mai 2026'), findsOneWidget);
+    expect(_monthControl('Mois en cours'), findsOneWidget);
+
+    await tester.tap(_monthControl('Mois en cours'));
+    await pumpUntilIdle(tester);
+    expect(find.text('Juin 2026'), findsOneWidget);
+    expect(_monthControl('Mois en cours'), findsNothing);
+
+    await disposeApp(tester);
+  });
+
   testWidgets('a failed read shows retry and a later retry recovers', (
     tester,
   ) async {
@@ -865,9 +1527,7 @@ void main() {
     final write = Completer<void>();
     preferences.write = write;
     final openSources = tester
-        .widget<OutlinedButton>(
-          find.widgetWithText(OutlinedButton, 'Sources'),
-        )
+        .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, 'Sources'))
         .onPressed!;
     await tester.sendKeyEvent(LogicalKeyboardKey.space);
     openSources();
@@ -964,7 +1624,10 @@ void main() {
       }
     });
     await tester.pumpWidget(
-      buildApp(openStore: () async => store!, now: () => DateTime(2026, 12, 12)),
+      buildApp(
+        openStore: () async => store!,
+        now: () => DateTime(2026, 12, 12),
+      ),
     );
     await pumpUntilIdle(tester);
     await tester.tap(settings);
@@ -1044,7 +1707,10 @@ void main() {
     firstDelete.completeError(StateError('delete interrupted'));
     await tester.pumpAndSettle();
     expect(find.text('Impossible de supprimer la source.'), findsOneWidget);
-    expect(tester.widget<TextButton>(remove).focusNode!.hasPrimaryFocus, isTrue);
+    expect(
+      tester.widget<TextButton>(remove).focusNode!.hasPrimaryFocus,
+      isTrue,
+    );
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
     await tester.tap(confirm);
@@ -1432,6 +2098,16 @@ void main() {
             ),
           );
           await pumpUntilIdle(tester);
+          expect(
+            _monthTitleCue(tester).color,
+            mode == ThemeMode.dark
+                ? HaloColors.dark.dateFace
+                : HaloColors.light.haloBottom,
+          );
+          expect(
+            tester.widget<Text>(find.text('Décembre 2026')).style!.color,
+            Colors.white,
+          );
 
           final total = entries.fold(
             BigInt.zero,
@@ -2221,7 +2897,12 @@ class _GatedDatabaseFactory implements DatabaseFactory {
 }
 
 class _GatedDatabase implements Database {
-  _GatedDatabase(this._inner, this._gate, this._preferences, this._sourceWrites);
+  _GatedDatabase(
+    this._inner,
+    this._gate,
+    this._preferences,
+    this._sourceWrites,
+  );
 
   final Database _inner;
   final _ReadGate _gate;
@@ -2241,7 +2922,13 @@ class _GatedDatabase implements Database {
   Future<T> transaction<T>(
     Future<T> Function(Transaction txn) action, {
     bool? exclusive,
-  }) => _inner.transaction(action, exclusive: exclusive);
+  }) async {
+    final result = await _inner.transaction(action, exclusive: exclusive);
+    if (result is MonthExpenses) {
+      await _gate.afterQuery();
+    }
+    return result;
+  }
 
   @override
   Future<void> execute(String sql, [List<Object?>? arguments]) =>
@@ -2340,11 +3027,7 @@ class _GatedDatabase implements Database {
   Future<List<Map<String, Object?>>> rawQuery(
     String sql, [
     List<Object?>? arguments,
-  ]) async {
-    final rows = await _inner.rawQuery(sql, arguments);
-    await _gate.afterQuery();
-    return rows;
-  }
+  ]) => _inner.rawQuery(sql, arguments);
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

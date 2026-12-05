@@ -11,11 +11,15 @@ Future<DateTime?> pickEntryDate(
   BuildContext context, {
   required DateTime selectedOn,
   required DateTime now,
+  DateTime? firstOn,
+  DateTime? lastOn,
 }) => showDatePicker(
   context: context,
   initialDate: DateUtils.dateOnly(selectedOn),
-  firstDate: DateTime(1),
-  lastDate: DateTime(9999, 12, 31),
+  firstDate: firstOn == null ? DateTime(1) : DateUtils.dateOnly(firstOn),
+  lastDate: lastOn == null
+      ? DateTime(9999, 12, 31)
+      : DateUtils.dateOnly(lastOn),
   currentDate: now,
 );
 

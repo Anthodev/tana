@@ -101,6 +101,9 @@ class _MainAppState extends State<MainApp> {
                   ),
                   RecurringOccurrence() => RecurringChargeDetailPage(
                     occurrence: expense,
+                    store: store,
+                    now: widget.now,
+                    onChanged: onChanged,
                   ),
                 },
               ),

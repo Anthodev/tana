@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../halo/halo.dart';
@@ -7,6 +9,7 @@ import 'payment_format.dart';
 import 'payment_page_parts.dart';
 import 'payment_store.dart';
 import 'recurrence.dart';
+import 'recurring_action_page.dart';
 
 class PaymentDetailPage extends StatefulWidget {
   const PaymentDetailPage({
@@ -244,26 +247,185 @@ class _PaymentDetailPageState extends State<PaymentDetailPage> {
   }
 }
 
-class RecurringChargeDetailPage extends StatelessWidget {
-  const RecurringChargeDetailPage({required this.occurrence, super.key});
+class RecurringChargeDetailPage extends StatefulWidget {
+  const RecurringChargeDetailPage({
+    super.key,
+    required this.occurrence,
+    required this.store,
+    required this.now,
+    required this.onChanged,
+  });
 
   final RecurringOccurrence occurrence;
+  final PaymentStore store;
+  final DateTime Function() now;
+  final Future<void> Function() onChanged;
 
   @override
-  Widget build(BuildContext context) {
+  State<RecurringChargeDetailPage> createState() =>
+      _RecurringChargeDetailPageState();
+}
+
+class _RecurringChargeDetailPageState extends State<RecurringChargeDetailPage>
+    with WidgetsBindingObserver {
+  final _titleFocus = FocusNode(debugLabel: 'recurring-detail-title');
+  late RecurringOccurrence _occurrence;
+  late DateTime _today;
+  Timer? _dayBoundary;
+  bool _actionOpen = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _occurrence = widget.occurrence;
+    _titleFocus.requestFocus();
+    final now = widget.now();
+    _today = _civilDay(now);
+    final binding = WidgetsBinding.instance;
+    binding.addObserver(this);
+    final state = binding.lifecycleState;
+    if (state != AppLifecycleState.hidden &&
+        state != AppLifecycleState.paused &&
+        state != AppLifecycleState.detached) {
+      _scheduleDayBoundary(now);
+    }
+  }
+
+  @override
+  void dispose() {
+    _dayBoundary?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _titleFocus.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _refreshDay();
+    } else if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _dayBoundary?.cancel();
+    }
+  }
+
+  static DateTime _civilDay(DateTime now) =>
+      DateTime.utc(now.year, now.month, now.day);
+
+  void _refreshDay() {
+    final now = widget.now();
+    final today = _civilDay(now);
+    if (today != _today) setState(() => _today = today);
+    _scheduleDayBoundary(now);
+  }
+
+  void _scheduleDayBoundary(DateTime now) {
+    _dayBoundary?.cancel();
+    final nextDay = now.isUtc
+        ? DateTime.utc(now.year, now.month, now.day + 1)
+        : DateTime(now.year, now.month, now.day + 1);
+    _dayBoundary = Timer(nextDay.difference(now), _refreshDay);
+  }
+
+  void _back() {
+    if (_actionOpen || ModalRoute.of(context)?.isCurrent != true) return;
+    Navigator.of(context).pop<void>();
+  }
+
+  void _restoreTitleFocus() {
+    _titleFocus.requestFocus();
+    final titleContext = _titleFocus.context;
+    if (titleContext != null) {
+      Scrollable.ensureVisible(
+        titleContext,
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+      );
+    }
+  }
+
+  Future<void> _openAction(RecurringAction action) async {
+    if (_actionOpen || ModalRoute.of(context)?.isCurrent != true) return;
+    _actionOpen = true;
+    try {
+      final result = await Navigator.of(context).push(
+        MaterialPageRoute<({int? correctedAmountCents})>(
+          builder: (_) => RecurringActionPage(
+            occurrence: _occurrence,
+            action: action,
+            store: widget.store,
+            now: widget.now,
+          ),
+        ),
+      );
+      if (!mounted) return;
+      if (result == null) {
+        _restoreTitleFocus();
+        return;
+      }
+      unawaited(widget.onChanged());
+      if (result.correctedAmountCents case final int cents) {
+        setState(() {
+          _occurrence = RecurringOccurrence(
+            charge: _occurrence.charge,
+            date: _occurrence.date,
+            amountCents: cents,
+            sourceName: _occurrence.sourceName,
+          );
+        });
+        _restoreTitleFocus();
+      } else if (ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.of(context).pop<void>();
+      }
+    } finally {
+      _actionOpen = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope<void>(
+    canPop: false,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop) _back();
+    },
+    child: _buildDetail(context),
+  );
+
+  Widget _buildDetail(BuildContext context) {
+    final occurrence = _occurrence;
     final charge = occurrence.charge;
-    final sourceName = charge.sourceName;
+    final sourceName = occurrence.sourceName;
+    final endsOn = charge.endsOn;
     final isSubscription = charge.kind == RecurringKind.subscription;
+    final canCorrect = occurrence.date.isBefore(_today);
+    final hasUpcomingDue = charge.nextDueOnOrAfter(_today) != null;
+    final colors = HaloColors.of(context);
+    final seriesControlStyle = paymentControlStyle(
+      context,
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+      minHeight: 44,
+    );
     return PaymentPageLayout(
-      onBack: () {
-        if (ModalRoute.of(context)?.isCurrent == true) {
-          Navigator.of(context).pop<void>();
-        }
-      },
+      onBack: _back,
       child: _DetailContent(
         eyebrow: isSubscription ? kSubscriptionTypeLabel : kPaymentTypeLabel,
         title: charge.name,
-        amountCents: charge.amountCents,
+        amountCents: occurrence.amountCents,
+        titleFocus: _titleFocus,
+        status: identical(occurrence, widget.occurrence)
+            ? null
+            : Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Semantics(
+                  key: ObjectKey(occurrence),
+                  container: true,
+                  liveRegion: true,
+                  child: Text(
+                    'Montant corrigé.',
+                    style: TextStyle(color: colors.soft),
+                  ),
+                ),
+              ),
         rows: [
           if (sourceName != null && sourceName != charge.name)
             PaymentProperty(label: 'Source', value: sourceName),
@@ -277,9 +439,53 @@ class RecurringChargeDetailPage extends StatelessWidget {
               value: formatPaymentLongDate(charge.firstChargeOn),
             ),
           PaymentProperty(
-            label: isSubscription ? 'Échéance ce mois-ci' : paymentDateLabel,
+            label: isSubscription ? 'Échéance' : paymentDateLabel,
             value: formatPaymentLongDate(occurrence.date),
           ),
+          if (endsOn != null)
+            PaymentProperty(
+              label: 'Fin de la récurrence',
+              value: formatPaymentLongDate(endsOn),
+            ),
+        ],
+        actions: [
+          if (canCorrect)
+            HaloPrimaryButton(
+              label: 'Corriger ce montant',
+              onPressed: () => _openAction(RecurringAction.correctAmount),
+              expand: true,
+            ),
+          if (hasUpcomingDue) ...[
+            if (canCorrect) const SizedBox(height: 17),
+            Semantics(
+              container: true,
+              explicitChildNodes: true,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Semantics(
+                    header: true,
+                    headingLevel: 2,
+                    child: Text(
+                      paymentRecurrenceLabel,
+                      style: HaloTypography.sectionTitle(colors),
+                    ),
+                  ),
+                  TextButton(
+                    style: seriesControlStyle,
+                    onPressed: () => _openAction(RecurringAction.changeAmount),
+                    child: const Text('Changer le montant'),
+                  ),
+                  if (endsOn == null)
+                    TextButton(
+                      style: seriesControlStyle,
+                      onPressed: () => _openAction(RecurringAction.end),
+                      child: const Text('Arrêter la récurrence'),
+                    ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );

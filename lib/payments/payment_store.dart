@@ -8,22 +8,32 @@ import 'expense_source.dart';
 import 'payment.dart';
 import 'recurrence.dart';
 
+typedef _DatedPrice = ({String effectiveOn, int amountCents});
+
 class PaymentStore {
-  PaymentStore._(this._database);
+  PaymentStore._(this._database, this._now);
 
   static const String _table = 'payments';
   static const String _recurringTable = 'recurring_charges';
+  static const String _recurringPricesTable = 'recurring_charge_prices';
+  static const String _occurrencesTable = 'recurring_occurrences';
   static const String _preferencesTable = 'ledger_preferences';
   static const String _appearanceTable = 'appearance_preferences';
   static const String _sourcesTable = 'expense_sources';
   static const String _sourceLogosTable = 'selected_source_logos';
-  static const int _schemaVersion = 8;
+  static const int _schemaVersion = 9;
+  static const String _civilDatePattern =
+      '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]';
+  static const int _postingSeriesBatchSize = 128;
+  static const int _postingWriteBatchSize = 256;
 
   final Database _database;
+  final DateTime Function() _now;
 
   static Future<PaymentStore> open({
     required DatabaseFactory factory,
     required String path,
+    DateTime Function() now = DateTime.now,
   }) async {
     final database = await factory.openDatabase(
       path,
@@ -52,6 +62,7 @@ CREATE TABLE payments(
           await _addSourceLogo(database);
           await _createSelectedSourceLogos(database);
           await _addSourceFavorite(database);
+          await _createRecurringHistory(database);
         },
         onUpgrade: (database, oldVersion, newVersion) async {
           if (oldVersion < 2) await _createRecurringCharges(database);
@@ -67,10 +78,11 @@ CREATE TABLE payments(
           if (oldVersion < 6) await _addSourceLogo(database);
           if (oldVersion < 7) await _createSelectedSourceLogos(database);
           if (oldVersion < 8) await _addSourceFavorite(database);
+          if (oldVersion < 9) await _createRecurringHistory(database);
         },
       ),
     );
-    return PaymentStore._(database);
+    return PaymentStore._(database, now);
   }
 
   static Future<void> _createRecurringCharges(Database database) async {
@@ -84,9 +96,44 @@ CREATE TABLE recurring_charges(
   first_charge_on TEXT NOT NULL
 )
 ''');
+  }
+
+  static Future<void> _createRecurringHistory(Database database) async {
     await database.execute(
-      'CREATE INDEX recurring_charges_first_charge_on '
-      'ON recurring_charges(first_charge_on)',
+      "ALTER TABLE $_recurringTable ADD COLUMN ends_on TEXT "
+      "CHECK(ends_on GLOB '$_civilDatePattern')",
+    );
+    await database.execute(
+      "ALTER TABLE $_recurringTable ADD COLUMN next_due_on TEXT "
+      "CHECK(next_due_on GLOB '$_civilDatePattern')",
+    );
+    await database.execute(
+      'UPDATE $_recurringTable SET next_due_on = first_charge_on',
+    );
+    await database.execute('DROP INDEX IF EXISTS recurring_charges_first_charge_on');
+    await database.execute(
+      'CREATE INDEX recurring_charges_next_due_on '
+      'ON $_recurringTable(next_due_on)',
+    );
+    await database.execute('''
+CREATE TABLE $_recurringPricesTable(
+  series_id INTEGER NOT NULL REFERENCES $_recurringTable(id),
+  effective_on TEXT NOT NULL CHECK(effective_on GLOB '$_civilDatePattern'),
+  amount_cents INTEGER NOT NULL CHECK(typeof(amount_cents) = 'integer' AND amount_cents > 0),
+  PRIMARY KEY(series_id, effective_on)
+)
+''');
+    await database.execute('''
+CREATE TABLE $_occurrencesTable(
+  series_id INTEGER NOT NULL REFERENCES $_recurringTable(id),
+  due_on TEXT NOT NULL CHECK(due_on GLOB '$_civilDatePattern'),
+  amount_cents INTEGER NOT NULL CHECK(typeof(amount_cents) = 'integer' AND amount_cents > 0),
+  source_name TEXT,
+  PRIMARY KEY(series_id, due_on)
+)
+''');
+    await database.execute(
+      'CREATE INDEX recurring_occurrences_due_on ON $_occurrencesTable(due_on)',
     );
   }
 
@@ -344,7 +391,7 @@ END
     bool isPreorder = false,
     ExpenseSource? source,
   }) async {
-    final civilDate = DateTime.utc(date.year, date.month, date.day);
+    final civilDate = _civilDate(date);
     final id = await _database.insert(_table, <String, Object?>{
       'name': name,
       'amount_cents': amountCents,
@@ -371,31 +418,133 @@ END
     required RecurrenceCadence cadence,
     required DateTime firstChargeOn,
     ExpenseSource? source,
-  }) async {
-    final civilDate = DateTime.utc(
-      firstChargeOn.year,
-      firstChargeOn.month,
-      firstChargeOn.day,
-    );
-    final id = await _database.insert(_recurringTable, <String, Object?>{
-      'kind': kind.name,
-      'name': name,
-      'amount_cents': amountCents,
-      'cadence': cadence.name,
-      'first_charge_on': _dateKey(civilDate),
-      'source_id': source?.id,
-      'source_name': source?.name,
+  }) {
+    final civilDate = _civilDate(firstChargeOn);
+    final firstKey = _dateKey(civilDate);
+    return _database.transaction((transaction) async {
+      final today = _civilDate(_now());
+      final id = await transaction.insert(_recurringTable, <String, Object?>{
+        'kind': kind.name,
+        'name': name,
+        'amount_cents': amountCents,
+        'cadence': cadence.name,
+        'first_charge_on': firstKey,
+        'next_due_on': firstKey,
+        'source_id': source?.id,
+        'source_name': source?.name,
+      });
+      if (civilDate.isBefore(today)) {
+        await _postPastDues(transaction, today, seriesId: id);
+      }
+      return RecurringCharge(
+        id: id,
+        kind: kind,
+        name: name,
+        amountCents: amountCents,
+        cadence: cadence,
+        firstChargeOn: civilDate,
+        sourceId: source?.id,
+        sourceName: source?.name,
+      );
     });
-    return RecurringCharge(
-      id: id,
-      kind: kind,
-      name: name,
-      amountCents: amountCents,
-      cadence: cadence,
-      firstChargeOn: civilDate,
-      sourceId: source?.id,
-      sourceName: source?.name,
-    );
+  }
+
+  /// Schedules a price from [effectiveOn], without replacing later changes.
+  Future<void> changeRecurringAmount({
+    required int seriesId,
+    required int amountCents,
+    required DateTime effectiveOn,
+  }) async {
+    _checkRecurringAmount(amountCents);
+    final effective = _civilDate(effectiveOn);
+    final effectiveKey = _dateKey(effective);
+    await _database.transaction((transaction) async {
+      final today = _civilDate(_now());
+      _checkEffectiveDate(effective, today);
+      await _postPastDues(transaction, today, seriesId: seriesId);
+      final row = await _recurringSeriesRow(transaction, seriesId);
+      await _checkPostedBoundary(transaction, seriesId, effective, effectiveKey);
+      if (_chargeFromRow(row).nextDueOnOrAfter(effective) == null) {
+        throw ArgumentError.value(effectiveOn, 'effectiveOn', 'No eligible due.');
+      }
+
+      final updated = await transaction.update(
+        _recurringPricesTable,
+        <String, Object?>{'amount_cents': amountCents},
+        where: 'series_id = ? AND effective_on = ?',
+        whereArgs: <Object?>[seriesId, effectiveKey],
+      );
+      if (updated == 0) {
+        await transaction.insert(_recurringPricesTable, <String, Object?>{
+          'series_id': seriesId,
+          'effective_on': effectiveKey,
+          'amount_cents': amountCents,
+        });
+      }
+    });
+  }
+
+  /// Excludes all dues on or after [effectiveOn], retaining earlier dues.
+  Future<void> endRecurringCharge({
+    required int seriesId,
+    required DateTime effectiveOn,
+  }) async {
+    final effective = _civilDate(effectiveOn);
+    final effectiveKey = _dateKey(effective);
+    await _database.transaction((transaction) async {
+      final today = _civilDate(_now());
+      _checkEffectiveDate(effective, today);
+      await _postPastDues(transaction, today, seriesId: seriesId);
+      final row = await _recurringSeriesRow(transaction, seriesId);
+      if (row['ends_on'] != null) {
+        throw StateError('Recurring series $seriesId already has an end date.');
+      }
+      await _checkPostedBoundary(transaction, seriesId, effective, effectiveKey);
+
+      final cursor = row['next_due_on'] as String?;
+      await transaction.update(
+        _recurringTable,
+        <String, Object?>{
+          'ends_on': effectiveKey,
+          if (cursor != null && cursor.compareTo(effectiveKey) >= 0)
+            'next_due_on': null,
+        },
+        where: 'id = ?',
+        whereArgs: <Object?>[seriesId],
+      );
+      await transaction.delete(
+        _recurringPricesTable,
+        where: 'series_id = ? AND effective_on >= ?',
+        whereArgs: <Object?>[seriesId, effectiveKey],
+      );
+    });
+  }
+
+  /// Corrects one past occurrence without changing its series or its source.
+  Future<void> correctRecurringOccurrenceAmount({
+    required int seriesId,
+    required DateTime dueOn,
+    required int amountCents,
+  }) async {
+    _checkRecurringAmount(amountCents);
+    final due = _civilDate(dueOn);
+    final dueKey = _dateKey(due);
+    await _database.transaction((transaction) async {
+      final today = _civilDate(_now());
+      if (!due.isBefore(today)) {
+        throw ArgumentError.value(dueOn, 'dueOn', 'Must be before today.');
+      }
+      await _postPastDues(transaction, today, seriesId: seriesId);
+      final updated = await transaction.update(
+        _occurrencesTable,
+        <String, Object?>{'amount_cents': amountCents},
+        where: 'series_id = ? AND due_on = ?',
+        whereArgs: <Object?>[seriesId, dueKey],
+      );
+      if (updated == 0) {
+        throw StateError('Occurrence $seriesId on $dueKey does not exist.');
+      }
+    });
   }
 
   Future<Payment> updatePayment({
@@ -404,7 +553,7 @@ END
     required int amountCents,
     required DateTime date,
   }) async {
-    final civilDate = DateTime.utc(date.year, date.month, date.day);
+    final civilDate = _civilDate(date);
     return _database.transaction((transaction) async {
       final updated = await transaction.update(
         _table,
@@ -490,105 +639,319 @@ END
     }
   }
 
-  Future<MonthExpenses> readMonth(DateTime month) async {
+  Future<MonthExpenses> readMonth(DateTime month) {
     final first = DateTime.utc(month.year, month.month, 1);
-    final lastKey = _dateKey(DateTime.utc(month.year, month.month + 1, 0));
-    final rows = await _database.rawQuery(
-      '''
-SELECT id, name, amount_cents, paid_on AS civil_on, is_preorder,
-       source_id, source_name, NULL AS kind, NULL AS cadence
-FROM payments
-WHERE paid_on >= ? AND paid_on <= ?
-UNION ALL
-SELECT id, name, amount_cents, first_charge_on AS civil_on, 0 AS is_preorder,
-       source_id, source_name, kind, cadence
-FROM recurring_charges
-WHERE first_charge_on <= ?
-''',
-      <Object?>[_dateKey(first), lastKey, lastKey],
-    );
+    final last = DateTime.utc(month.year, month.month + 1, 0);
+    final firstKey = _dateKey(first);
+    final lastKey = _dateKey(last);
+    return _database.transaction((transaction) async {
+      final today = _civilDate(_now());
+      await _postPastDues(transaction, today);
 
-    final expenses = <LedgerExpense>[];
-    final preorders = <Payment>[];
-    var expenseTotal = BigInt.zero;
-    var preorderTotal = BigInt.zero;
-    for (final row in rows) {
-      final id = row['id'] as int;
-      final name = row['name'] as String;
-      final amountCents = row['amount_cents'] as int;
-      final civilDate = _dateFromKey(row['civil_on'] as String);
-      final sourceId = row['source_id'] as int?;
-      final sourceName = row['source_name'] as String?;
-      final kind = row['kind'] as String?;
-      if (kind == null) {
-        final isPreorder = row['is_preorder'] == 1;
-        if (isPreorder) {
-          preorders.add(
-            Payment(
-              id: id,
-              name: name,
-              amountCents: amountCents,
-              date: civilDate,
-              isPreorder: true,
-              sourceId: sourceId,
-              sourceName: sourceName,
-            ),
-          );
-          preorderTotal += BigInt.from(amountCents);
-          continue;
+      final expenses = <LedgerExpense>[];
+      final preorders = <Payment>[];
+      var expenseTotal = BigInt.zero;
+      var preorderTotal = BigInt.zero;
+      final payments = await transaction.query(
+        _table,
+        columns: const [
+          'id',
+          'name',
+          'amount_cents',
+          'paid_on',
+          'is_preorder',
+          'source_id',
+          'source_name',
+        ],
+        where: 'paid_on BETWEEN ? AND ?',
+        whereArgs: <Object?>[firstKey, lastKey],
+      );
+      for (final row in payments) {
+        final payment = Payment(
+          id: row['id'] as int,
+          name: row['name'] as String,
+          amountCents: row['amount_cents'] as int,
+          date: _dateFromKey(row['paid_on'] as String),
+          isPreorder: row['is_preorder'] == 1,
+          sourceId: row['source_id'] as int?,
+          sourceName: row['source_name'] as String?,
+        );
+        if (payment.isPreorder) {
+          preorders.add(payment);
+          preorderTotal += BigInt.from(payment.amountCents);
+        } else {
+          expenses.add(payment);
+          expenseTotal += BigInt.from(payment.amountCents);
         }
-        expenses.add(
-          Payment(
-            id: id,
-            name: name,
-            amountCents: amountCents,
-            date: civilDate,
-            sourceId: sourceId,
-            sourceName: sourceName,
-          ),
-        );
-      } else {
-        final charge = RecurringCharge(
-          id: id,
-          kind: RecurringKind.values.byName(kind),
-          name: name,
-          amountCents: amountCents,
-          cadence: RecurrenceCadence.values.byName(row['cadence'] as String),
-          firstChargeOn: civilDate,
-          sourceId: sourceId,
-          sourceName: sourceName,
-        );
-        final due = charge.dueOnIn(first);
-        if (due == null) continue;
-        expenses.add(RecurringOccurrence(charge: charge, date: due));
       }
-      expenseTotal += BigInt.from(amountCents);
+
+      final booked = await transaction.rawQuery(
+        '''
+SELECT charge.*, occurrence.due_on, occurrence.amount_cents AS due_amount_cents,
+       occurrence.source_name AS due_source_name
+FROM $_occurrencesTable AS occurrence
+JOIN $_recurringTable AS charge ON charge.id = occurrence.series_id
+WHERE occurrence.due_on BETWEEN ? AND ?
+''',
+        <Object?>[firstKey, lastKey],
+      );
+      for (final row in booked) {
+        final occurrence = RecurringOccurrence(
+          charge: _chargeFromRow(row),
+          date: _dateFromKey(row['due_on'] as String),
+          amountCents: row['due_amount_cents'] as int,
+          sourceName: row['due_source_name'] as String?,
+        );
+        expenses.add(occurrence);
+        expenseTotal += BigInt.from(occurrence.amountCents);
+      }
+
+      if (!last.isBefore(today)) {
+        final candidates = await transaction.query(
+          _recurringTable,
+          where: 'next_due_on <= ?',
+          whereArgs: <Object?>[lastKey],
+        );
+        if (candidates.isNotEmpty) {
+          final pricesBySeries = await _readPrices(
+            transaction,
+            seriesWhere: 'charge.next_due_on <= ?',
+            seriesArgs: <Object?>[lastKey],
+            firstKey: firstKey,
+            lastKey: lastKey,
+          );
+          for (final row in candidates) {
+            final charge = _chargeFromRow(row);
+            final due = charge.dueOnIn(first);
+            if (due == null || due.isBefore(today)) continue;
+            final dueKey = _dateKey(due);
+            if (dueKey.compareTo(row['next_due_on'] as String) < 0) continue;
+
+            var amountCents = charge.amountCents;
+            final prices = pricesBySeries[charge.id];
+            if (prices != null) {
+              for (var index = prices.length - 1; index >= 0; index--) {
+                final price = prices[index];
+                if (price.effectiveOn.compareTo(dueKey) <= 0) {
+                  amountCents = price.amountCents;
+                  break;
+                }
+              }
+            }
+            expenses.add(
+              RecurringOccurrence(
+                charge: charge,
+                date: due,
+                amountCents: amountCents,
+                sourceName: charge.sourceName,
+              ),
+            );
+            expenseTotal += BigInt.from(amountCents);
+          }
+        }
+      }
+
+      expenses.sort((a, b) {
+        final byDate = a.date.compareTo(b.date);
+        if (byDate != 0) return byDate;
+        if (a is Payment && b is RecurringOccurrence) return -1;
+        if (a is RecurringOccurrence && b is Payment) return 1;
+        return a.id.compareTo(b.id);
+      });
+      preorders.sort((a, b) {
+        final byDate = a.date.compareTo(b.date);
+        if (byDate != 0) return byDate;
+        return a.id.compareTo(b.id);
+      });
+      return MonthExpenses(
+        expenses: expenses,
+        preorders: preorders,
+        expenseTotalCents: expenseTotal,
+        preorderTotalCents: preorderTotal,
+      );
+    });
+  }
+
+  static void _checkRecurringAmount(int amountCents) {
+    if (amountCents <= 0) {
+      throw ArgumentError.value(amountCents, 'amountCents', 'Must be positive.');
     }
-    expenses.sort((a, b) {
-      final byDate = a.date.compareTo(b.date);
-      if (byDate != 0) return byDate;
-      if (a is Payment && b is RecurringOccurrence) return -1;
-      if (a is RecurringOccurrence && b is Payment) return 1;
-      return a.id.compareTo(b.id);
-    });
-    preorders.sort((a, b) {
-      final byDate = a.date.compareTo(b.date);
-      if (byDate != 0) return byDate;
-      return a.id.compareTo(b.id);
-    });
-    return MonthExpenses(
-      expenses: expenses,
-      preorders: preorders,
-      expenseTotalCents: expenseTotal,
-      preorderTotalCents: preorderTotal,
+  }
+
+  static Future<Map<String, Object?>> _recurringSeriesRow(
+    DatabaseExecutor transaction,
+    int seriesId,
+  ) async {
+    final rows = await transaction.query(
+      _recurringTable,
+      where: 'id = ?',
+      whereArgs: <Object?>[seriesId],
     );
+    if (rows.isEmpty) {
+      throw StateError('Recurring series $seriesId does not exist.');
+    }
+    return rows.single;
+  }
+
+  static void _checkEffectiveDate(DateTime effective, DateTime today) {
+    if (effective.isBefore(today)) {
+      throw ArgumentError.value(
+        effective,
+        'effectiveOn',
+        'Must not be before today.',
+      );
+    }
+  }
+
+  static Future<void> _checkPostedBoundary(
+    DatabaseExecutor transaction,
+    int seriesId,
+    DateTime effective,
+    String effectiveKey,
+  ) async {
+    // The device clock may have moved back since these dues were posted.
+    final posted = await transaction.query(
+      _occurrencesTable,
+      columns: const <String>['due_on'],
+      where: 'series_id = ? AND due_on >= ?',
+      whereArgs: <Object?>[seriesId, effectiveKey],
+      limit: 1,
+    );
+    if (posted.isNotEmpty) {
+      throw ArgumentError.value(
+        effective,
+        'effectiveOn',
+        'Includes a posted due.',
+      );
+    }
+  }
+
+  static RecurringCharge _chargeFromRow(Map<String, Object?> row) {
+    final endKey = row['ends_on'] as String?;
+    return RecurringCharge(
+      id: row['id'] as int,
+      kind: RecurringKind.values.byName(row['kind'] as String),
+      name: row['name'] as String,
+      amountCents: row['amount_cents'] as int,
+      cadence: RecurrenceCadence.values.byName(row['cadence'] as String),
+      firstChargeOn: _dateFromKey(row['first_charge_on'] as String),
+      sourceId: row['source_id'] as int?,
+      sourceName: row['source_name'] as String?,
+      endsOn: endKey == null ? null : _dateFromKey(endKey),
+    );
+  }
+
+  static Future<void> _postPastDues(
+    DatabaseExecutor transaction,
+    DateTime today, {
+    int? seriesId,
+  }) async {
+    final todayKey = _dateKey(today);
+    while (true) {
+      final rows = await transaction.query(
+        _recurringTable,
+        where: seriesId == null ? 'next_due_on < ?' : 'next_due_on < ? AND id = ?',
+        whereArgs: <Object?>[todayKey, ?seriesId],
+        orderBy: 'next_due_on, id',
+        limit: _postingSeriesBatchSize,
+      );
+      if (rows.isEmpty) return;
+
+      final placeholders = List.filled(rows.length, '?').join(', ');
+      final pricesBySeries = await _readPrices(
+        transaction,
+        seriesWhere: 'charge.id IN ($placeholders)',
+        seriesArgs: <Object?>[for (final row in rows) row['id']],
+        lastKey: _dateKey(today.subtract(const Duration(days: 1))),
+      );
+      var batch = transaction.batch();
+      var pendingWrites = 0;
+      for (final row in rows) {
+        final charge = _chargeFromRow(row);
+        final prices = pricesBySeries[charge.id] ?? const <_DatedPrice>[];
+        var amountCents = charge.amountCents;
+        var priceIndex = 0;
+        DateTime? due = _dateFromKey(row['next_due_on'] as String);
+        while (due != null && due.isBefore(today)) {
+          final dueKey = _dateKey(due);
+          while (priceIndex < prices.length &&
+              prices[priceIndex].effectiveOn.compareTo(dueKey) <= 0) {
+            amountCents = prices[priceIndex++].amountCents;
+          }
+          batch.insert(_occurrencesTable, <String, Object?>{
+            'series_id': charge.id,
+            'due_on': dueKey,
+            'amount_cents': amountCents,
+            'source_name': charge.sourceName,
+          });
+          if (++pendingWrites >= _postingWriteBatchSize) {
+            await batch.commit(noResult: true);
+            batch = transaction.batch();
+            pendingWrites = 0;
+          }
+          due = charge.nextDueOnOrAfter(due.add(const Duration(days: 1)));
+        }
+        batch.update(
+          _recurringTable,
+          <String, Object?>{'next_due_on': due == null ? null : _dateKey(due)},
+          where: 'id = ?',
+          whereArgs: <Object?>[charge.id],
+        );
+        pendingWrites++;
+      }
+      await batch.commit(noResult: true);
+      // Advanced cursors leave the indexed range, so no offset is needed.
+      if (rows.length < _postingSeriesBatchSize) return;
+    }
+  }
+
+  static Future<Map<int, List<_DatedPrice>>> _readPrices(
+    DatabaseExecutor transaction, {
+    required String seriesWhere,
+    required List<Object?> seriesArgs,
+    String? firstKey,
+    required String lastKey,
+  }) async {
+    final from = firstKey == null ? 'charge.next_due_on' : '?';
+    // Keep only the last price already in effect at the start of the range,
+    // then the changes within it.
+    final rows = await transaction.rawQuery(
+      '''
+SELECT price.series_id, price.effective_on, price.amount_cents
+FROM $_recurringTable AS charge
+JOIN $_recurringPricesTable AS price ON price.series_id = charge.id
+  AND price.effective_on BETWEEN COALESCE(
+    (SELECT MAX(earlier.effective_on)
+     FROM $_recurringPricesTable AS earlier
+     WHERE earlier.series_id = charge.id AND earlier.effective_on <= $from),
+    $from
+  ) AND ?
+WHERE $seriesWhere
+ORDER BY price.series_id, price.effective_on
+''',
+      <Object?>[if (firstKey != null) ...[firstKey, firstKey], lastKey, ...seriesArgs],
+    );
+    final prices = <int, List<_DatedPrice>>{};
+    for (final row in rows) {
+      prices.putIfAbsent(row['series_id'] as int, () => []).add((
+        effectiveOn: row['effective_on'] as String,
+        amountCents: row['amount_cents'] as int,
+      ));
+    }
+    return prices;
   }
 
   Future<void> close() {
     return _database.close();
   }
 
+  static DateTime _civilDate(DateTime date) =>
+      DateTime.utc(date.year, date.month, date.day);
+
   static String _dateKey(DateTime date) {
+    if (date.year < 1 || date.year > 9999) {
+      throw ArgumentError.value(date, 'date', 'Year must be between 1 and 9999.');
+    }
     final year = date.year.toString().padLeft(4, '0');
     final month = date.month.toString().padLeft(2, '0');
     final day = date.day.toString().padLeft(2, '0');
