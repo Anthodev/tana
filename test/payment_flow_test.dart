@@ -425,6 +425,378 @@ void main() {
     expect(find.text('Décembre 2026'), findsOneWidget);
   });
 
+  _flowTest(
+    'the installment preview matches the reopened purchase and monthly dues',
+    (app) async {
+      final tester = app.tester;
+      Future<void> checkSchedule() async {
+        expect(find.text('Total de l’achat'), findsOneWidget);
+        expect(find.text('100,00\u00a0€'), findsOneWidget);
+        expect(find.text('Nombre de mensualités'), findsOneWidget);
+        expect(find.text('Date de la première mensualité'), findsOneWidget);
+        expect(find.text('Échéancier'), findsOneWidget);
+        await tester.scrollUntilVisible(
+          find.descendant(
+            of: find.byType(SliverList),
+            matching: find.text('31 mars 2027'),
+          ),
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        for (final (label, date, amount) in [
+          ('Mensualité 1/3', '31 janvier 2027', '33,33\u00a0€'),
+          ('Mensualité 2/3', '28 février 2027', '33,33\u00a0€'),
+          ('Mensualité 3/3', '31 mars 2027', '33,34\u00a0€'),
+        ]) {
+          expect(
+            find.bySemanticsLabel('$label, $date, $amount'),
+            findsOneWidget,
+          );
+        }
+      }
+
+      await app.startInstallments();
+      expect(app.input.controller.text, '3');
+      expect(find.text('100,00\u00a0€'), findsOneWidget);
+      await app.submitField();
+      expect(find.text('31 janvier 2027'), findsOneWidget);
+      await app.tap('Suivant');
+      await checkSchedule();
+      final before = await tester.runAsync(() => app.store.readMonth(app.now));
+      expect(before?.expenses, isEmpty);
+      await app.save();
+      await app.waitFor(find.text('Casque'));
+      expect(find.text('33,33\u00a0€'), findsNWidgets(2));
+      await app.relaunch();
+      await app.stepMonth('Mois suivant');
+      await app.waitFor(find.text('Mensualité 2/3'));
+      expect(find.text('33,33\u00a0€'), findsNWidgets(2));
+      await app.stepMonth('Mois suivant');
+      await app.waitFor(find.text('Mensualité 3/3'));
+      expect(find.text('33,34\u00a0€'), findsNWidgets(2));
+      await app.tap('Casque');
+      expect(find.text('Modifier'), findsNothing);
+      expect(find.text('Corriger ce montant'), findsNothing);
+      expect(find.text('Supprimer l’achat'), findsOneWidget);
+      await checkSchedule();
+      await app.tap('Retour');
+      await app.stepMonth('Mois suivant');
+      await app.waitFor(find.text('Avril 2027'));
+      expect(find.text('Casque'), findsNothing);
+    },
+    initialNow: () => DateTime(2027, 1, 31),
+  );
+
+  _flowTest(
+    'shows the same English schedule in preview and detail before deletion',
+    (app) async {
+      final tester = app.tester;
+      Future<void> checkSchedule() async {
+        expect(find.text('Casque'), findsWidgets);
+        expect(find.text('Purchase total'), findsOneWidget);
+        expect(find.text('€100.00'), findsOneWidget);
+        expect(find.text('Number of installments'), findsOneWidget);
+        expect(find.text('First installment date'), findsOneWidget);
+        expect(find.text('Schedule'), findsOneWidget);
+        await tester.scrollUntilVisible(
+          find.descendant(
+            of: find.byType(SliverList),
+            matching: find.text('31 March 2027'),
+          ),
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.bySemanticsLabel('Installment 3/3, 31 March 2027, €33.34'),
+          findsOneWidget,
+        );
+      }
+
+      await app.tap('Add an expense');
+      await app.tap('Payment');
+      await app.enter('Casque');
+      await app.tap('Next');
+      await app.enter('100.00');
+      await app.tap('Next');
+      await app.tap('Installments');
+      await app.submitField();
+      expect(find.text('31 January 2027'), findsOneWidget);
+      await app.tap('Next');
+      await checkSchedule();
+      await app.press('Save');
+      await app.waitFor(find.text('Entry saved.'));
+      await tester.pumpAndSettle();
+      await app.relaunch(expectedSection: 'Expenses');
+      await app.stepMonth('Next month');
+      await app.waitFor(find.text('Installment 2/3'));
+      await app.stepMonth('Next month');
+      await app.waitFor(find.text('Installment 3/3'));
+      expect(find.text('€33.34'), findsNWidgets(2));
+      await app.tap('Casque');
+      await checkSchedule();
+      await app.tap('Delete purchase');
+      expect(find.text('Delete this purchase?'), findsOneWidget);
+      expect(
+        find.text(
+          'All installments for this purchase will be permanently deleted, '
+          'including past installments.',
+        ),
+        findsOneWidget,
+      );
+      await app.tap('Cancel');
+      expect(find.text('Delete purchase'), findsOneWidget);
+    },
+    locales: const [Locale('en', 'GB')],
+    expectedSection: 'Expenses',
+    initialNow: () => DateTime(2027, 1, 31),
+  );
+
+  _flowTest('validates installment count against the edited purchase total', (
+    app,
+  ) async {
+    const error =
+        'Choisissez de 2 à 120 mensualités, avec un montant positif pour chacune.';
+    await app.startInstallments();
+    for (final invalid in ['', '1', '3,5', '2.5', '121', '+3']) {
+      await app.enter(invalid);
+      await app.submitField();
+      expect(find.text(error), findsOneWidget);
+      expect(app.input.controller.text, invalid);
+      expect(app.input.focusNode.hasFocus, isTrue);
+    }
+    await app.enter('4');
+    await app.tap('Suivant');
+    await app.tap('Date');
+    await app.chooseDate(day: '20');
+    await app.tap('Suivant');
+    await app.tap('Retour');
+    expect(find.text('20 décembre 2026'), findsOneWidget);
+    await app.systemBack();
+    expect(app.input.controller.text, '4');
+    await app.tap('Retour');
+    await app.tap('Retour');
+    await app.enter('0,03');
+    await app.tap('Suivant');
+    await app.tap('Mensualités');
+    expect(find.text('0,03\u00a0€'), findsOneWidget);
+    expect(app.input.controller.text, '4');
+    await app.tap('Suivant');
+    expect(find.text(error), findsOneWidget);
+    expect(app.input.focusNode.hasFocus, isTrue);
+    await app.enter(' 2 ');
+    await app.submitField();
+    expect(find.text('20 décembre 2026'), findsOneWidget);
+    await app.tap('Suivant');
+    expect(find.text('0,03\u00a0€'), findsOneWidget);
+    for (var step = 0; step < 3; step++) {
+      await app.tap('Retour');
+    }
+    await app.tap('Une seule fois');
+    expect(find.text('12 décembre 2026'), findsOneWidget);
+    expect(find.text('Échéancier'), findsNothing);
+    await app.save();
+    await app.waitFor(find.text('Casque'));
+    await app.tap('Casque');
+    app.expectDetail('Casque', '0,03\u00a0€', '12 décembre 2026');
+  });
+
+  _flowTest(
+    'a longer schedule requires explicit correction of an out-of-range date',
+    (app) async {
+      await app.startInstallments();
+      await app.tap('Suivant');
+      expect(find.text('31 octobre 9999'), findsOneWidget);
+      await app.tap('Retour');
+      await app.enter('4');
+      await app.tap('Suivant');
+      await app.tap('Suivant');
+      expect(
+        find.text('La dernière mensualité doit précéder l’an 10000.'),
+        findsOneWidget,
+      );
+      expect(find.text('31 octobre 9999'), findsOneWidget);
+      final dateButton = find.widgetWithText(TextButton, '31 octobre 9999');
+      final button = app.tester.widget<TextButton>(dateButton);
+      expect(button.focusNode!.hasPrimaryFocus, isTrue);
+      expect(
+        button.style!.side!.resolve({WidgetState.focused})!.color,
+        HaloColors.of(app.tester.element(dateButton)).error,
+      );
+      await app.tap('Date');
+      final picker = app.tester.widget<DatePickerDialog>(
+        find.byType(DatePickerDialog),
+      );
+      expect(picker.lastDate, DateTime(9999, 9, 30));
+      expect(picker.initialDate, picker.lastDate);
+      await app.tap('OK');
+      await app.tap('Suivant');
+      expect(find.text('30 septembre 9999'), findsWidgets);
+      expect(find.text('Enregistrer'), findsOneWidget);
+    },
+    initialNow: () => DateTime(9999, 10, 31),
+  );
+
+  _flowTest(
+    '120 installments scroll independently of Save and cancel without writing',
+    (app) async {
+      final tester = app.tester;
+      tester.view.physicalSize = const Size(320, 640);
+      await tester.pump();
+      await app.startInstallments();
+      await app.enter('120');
+      await app.tap('Suivant');
+      await app.tap('Suivant');
+      final save = find.text('Enregistrer').hitTestable();
+      expect(save, findsOneWidget);
+      final scroll = find.byType(Scrollable).first;
+      for (final label in ['Mensualité 1/120', 'Mensualité 120/120']) {
+        await tester.scrollUntilVisible(
+          find.text(label),
+          360,
+          scrollable: scroll,
+          maxScrolls: 100,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text(label).hitTestable(), findsOneWidget);
+        expect(save, findsOneWidget);
+      }
+      expect(find.text('1,23\u00a0€'), findsOneWidget);
+      for (var step = 0; step < 7; step++) {
+        await app.tap('Retour');
+      }
+      await app.relaunch();
+      expect(find.text('Casque'), findsNothing);
+      final month = await tester.runAsync(() => app.store.readMonth(app.now));
+      expect(month?.expenses, isEmpty);
+    },
+    brightness: Brightness.dark,
+  );
+
+  _flowTest('retries a failed installment save once despite double tap and Back', (
+    app,
+  ) async {
+    final tester = app.tester;
+    await app.execute('''
+      CREATE TRIGGER reject_purchase BEFORE INSERT ON installment_purchases
+      BEGIN SELECT RAISE(ABORT, 'test rejection'); END
+    ''');
+    await app.startInstallments();
+    await app.tap('Suivant');
+    await app.tap('Suivant');
+    await app.press('Enregistrer');
+    final error = find.text('Impossible d’enregistrer le paiement.');
+    await app.waitFor(error);
+    expect(find.text('Fiche enregistrée.'), findsNothing);
+    expect(find.text('Casque'), findsWidgets);
+    expect(find.text('100,00\u00a0€'), findsOneWidget);
+    await app.execute('DROP TRIGGER reject_purchase');
+    await app.whileWritesBlocked(() async {
+      await tester.tap(find.text('Enregistrer'));
+      await tester.tap(find.text('Enregistrer'));
+      expect(await tester.binding.handlePopRoute(), isTrue);
+      await tester.pump();
+      expect(error, findsNothing);
+      expect(find.text('Échéancier'), findsOneWidget);
+    });
+    await app.waitFor(find.text('Fiche enregistrée.'));
+    await tester.pumpAndSettle();
+    await app.waitFor(find.text('Casque'));
+    expect(find.text('33,33\u00a0€'), findsNWidgets(2));
+    final saved = await tester.runAsync(() => app.store.readMonth(app.now));
+    expect(saved?.expenses.single.name, 'Casque');
+  });
+
+  _flowTest(
+    'deleting a purchase through Day retries safely and removes every due',
+    (app) async {
+      final tester = app.tester;
+      await app.startInstallments();
+      await app.tap('Suivant');
+      await app.tap('Suivant');
+      await app.save();
+      await app.stepMonth('Mois suivant');
+      await app.waitFor(find.text('Mensualité 2/3'));
+      final day = find.bySemanticsLabel(RegExp('28 février 2027 ·'));
+      await tester.ensureVisible(day);
+      await tester.tap(day);
+      await tester.pumpAndSettle();
+      expect(find.text('Train'), findsOneWidget);
+      await app.tap('Casque');
+      const action = 'Supprimer l’achat';
+      const title = 'Supprimer cet achat ?';
+      final detail = ModalRoute.of(tester.element(find.text(action)))!;
+      await app.tap(action);
+      expect(find.text(title), findsOneWidget);
+      expect(
+        find.text(
+          'Toutes les mensualités de cet achat seront définitivement '
+          'supprimées, y compris les mensualités passées.',
+        ),
+        findsOneWidget,
+      );
+      await app.tap('Annuler');
+      expect(detail.isCurrent, isTrue);
+      await app.execute('''
+        CREATE TRIGGER reject_purchase_delete BEFORE DELETE ON installment_purchases
+        BEGIN SELECT RAISE(ABORT, 'test rejection'); END
+      ''');
+      await app.tap(action);
+      await app.confirmDelete();
+      final error = find.text('Impossible de supprimer l’achat.');
+      await app.waitFor(error);
+      await tester.pumpAndSettle();
+      expect(tester.getSemantics(error).flagsCollection.isLiveRegion, isTrue);
+      expect(detail.popDisposition, RoutePopDisposition.pop);
+      await app.execute('DROP TRIGGER reject_purchase_delete');
+      await app.tap(action);
+      expect(find.text(title), findsOneWidget);
+      await app.whileWritesBlocked(() async {
+        final confirm = _deleteDialogAction(_deleteLabel);
+        final repeat = tester.widget<TextButton>(confirm).onPressed!;
+        await tester.tap(confirm);
+        repeat();
+        expect(await tester.binding.handlePopRoute(), isTrue);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pump();
+        expect(find.text(title), findsNothing);
+        expect(error, findsNothing);
+        expect(detail.isCurrent, isTrue);
+        expect(detail.popDisposition, RoutePopDisposition.doNotPop);
+        await tester.tap(find.text(action));
+        await tester.pump();
+        expect(find.text(title), findsNothing);
+      });
+      await app.waitFor(find.text('Février 2027'));
+      await tester.pumpAndSettle();
+      expect(_addButton.hitTestable(), findsOneWidget);
+      expect(find.text('Train'), findsOneWidget);
+      expect(find.text('8,00\u00a0€'), findsNWidgets(2));
+      expect(find.text('Casque'), findsNothing);
+      await app.relaunch();
+      expect(find.text('Casque'), findsNothing);
+      for (final month in [1, 2, 3]) {
+        final ledger = await tester.runAsync(
+          () => app.store.readMonth(DateTime(2027, month)),
+        );
+        expect(
+          ledger!.expenses.map((entry) => entry.name),
+          isNot(contains('Casque')),
+        );
+      }
+    },
+    initialNow: () => DateTime(2027, 1, 31),
+    seed: (store) async {
+      await store.addPayment(
+        name: 'Train',
+        amountCents: 800,
+        date: DateTime(2027, 2, 28),
+      );
+    },
+  );
+
   _flowTest('creates preorders only in their chosen release month', (
     app,
   ) async {
@@ -456,6 +828,7 @@ void main() {
     await app.tap('Suivant');
     expect(find.text('Tous les mois'), findsNothing);
     expect(find.text('Tous les ans'), findsNothing);
+    expect(find.text('Mensualités'), findsNothing);
     await app.tap('Une seule fois');
     expect(find.text('Étape 05 · Date'), findsOneWidget);
     expect(find.text(_releaseDateLabel), findsOneWidget);
@@ -3079,6 +3452,7 @@ void main() {
     await app.tap('Suivant');
     expect(find.text('Étape 05 · Récurrence'), findsOneWidget);
     expect(find.text('Une seule fois'), findsNothing);
+    expect(find.text('Mensualités'), findsNothing);
     await app.tap('Tous les ans');
     expect(find.text('Étape 06 · Date'), findsOneWidget);
     await app.tap('Date');
@@ -4548,14 +4922,23 @@ class _Flow {
     await tester.pumpAndSettle();
   }
 
+  Future<void> startInstallments() async {
+    await _paymentPattern('Casque', '100,00');
+    await tap('Mensualités');
+  }
+
   Future<void> recap(String name, String amount) async {
+    await _paymentPattern(name, amount);
+    await tap('Une seule fois');
+  }
+
+  Future<void> _paymentPattern(String name, String amount) async {
     await tap('Ajouter une dépense');
     await tap('Paiement');
     await enter(name);
     await tap('Suivant');
     await enter(amount);
     await tap('Suivant');
-    await tap('Une seule fois');
   }
 
   Future<void> addPreorder(

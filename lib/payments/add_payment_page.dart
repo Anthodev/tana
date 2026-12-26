@@ -6,11 +6,15 @@ import '../settings/sources_page.dart' show showCreateSourceDialog;
 import 'dashboard_icons.dart';
 import 'expense_icon.dart';
 import 'expense_source.dart';
+import 'installment.dart';
+import 'installment_schedule_view.dart';
 import 'payment_format.dart';
 import 'payment_page_parts.dart';
 import 'payment_store.dart';
 import 'recurrence.dart';
 import 'source_choices.dart';
+
+enum _PaymentPattern { once, monthly, yearly, installments }
 
 enum _Step {
   type,
@@ -18,6 +22,7 @@ enum _Step {
   nameEntry,
   amount,
   recurrence,
+  installmentCount,
   date,
   recap;
 
@@ -27,11 +32,15 @@ enum _Step {
     nameEntry => strings.name,
     amount => strings.amount,
     recurrence => strings.recurrence,
+    installmentCount => strings.installments,
     date => strings.date,
     recap => strings.summary,
   };
 
-  bool get isInput => this == _Step.nameEntry || this == _Step.amount;
+  bool get isInput =>
+      this == _Step.nameEntry ||
+      this == _Step.amount ||
+      this == _Step.installmentCount;
 }
 
 class AddPaymentPage extends StatefulWidget {
@@ -53,14 +62,21 @@ class AddPaymentPage extends StatefulWidget {
 class _AddPaymentPageState extends State<AddPaymentPage> {
   final _nameInput = TextEditingController();
   final _amountInput = TextEditingController();
+  final _countInput = TextEditingController(
+    text: InstallmentSchedule.defaultCount.toString(),
+  );
   final _sourceFocus = FocusNode(debugLabel: 'payment-source');
+  final _dateFocus = FocusNode(debugLabel: 'payment-date');
   final _stepFocusNodes = [
     for (final step in _Step.values) FocusNode(debugLabel: step.name),
   ];
   _Step _step = _Step.type;
   RecurringKind? _kind;
   ExpenseSource? _source;
-  RecurrenceCadence? _cadence;
+  _PaymentPattern _pattern = _PaymentPattern.once;
+  int _installmentCount = InstallmentSchedule.defaultCount;
+  DateTime? _firstInstallmentOn;
+  InstallmentSchedule? _schedule;
   bool _isPreorder = false;
   String? _name;
   int? _amountCents;
@@ -74,8 +90,25 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
   bool get _isSubscription => _kind == RecurringKind.subscription;
   String _typeLabel(AppLocalizations strings) =>
       _isSubscription ? strings.subscription : strings.payment;
-  DateTime? get _selectedDate =>
-      _cadence == null ? _oneOffDate : _firstChargeOn;
+  bool get _isInstallment => _pattern == _PaymentPattern.installments;
+  RecurrenceCadence? get _cadence => switch (_pattern) {
+    _PaymentPattern.monthly => RecurrenceCadence.monthly,
+    _PaymentPattern.yearly => RecurrenceCadence.yearly,
+    _PaymentPattern.once || _PaymentPattern.installments => null,
+  };
+  DateTime? get _selectedDate => switch (_pattern) {
+    _PaymentPattern.once => _oneOffDate,
+    _PaymentPattern.installments => _firstInstallmentOn,
+    _PaymentPattern.monthly || _PaymentPattern.yearly => _firstChargeOn,
+  };
+  DateTime get _latestFirstInstallment =>
+      DateTime(9999, 13 - (_installmentCount - 1), 0);
+  String _dateLabel(AppLocalizations strings) => switch (_pattern) {
+    _PaymentPattern.once =>
+      _isPreorder ? strings.releaseDate : strings.paymentDate,
+    _PaymentPattern.installments => strings.firstInstallmentDate,
+    _PaymentPattern.monthly || _PaymentPattern.yearly => strings.firstChargeDate,
+  };
   String get _resolvedName =>
       (_isSubscription ? _source?.name : null) ?? _name!;
   bool get _canInteract =>
@@ -89,7 +122,8 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
     if (!_isSubscription || _source == null) _Step.nameEntry,
     _Step.amount,
     _Step.recurrence,
-    if (_isPreorder || _cadence != null) _Step.date,
+    if (_isInstallment) _Step.installmentCount,
+    if (_isPreorder || _pattern != _PaymentPattern.once) _Step.date,
     _Step.recap,
   ];
 
@@ -105,7 +139,9 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
   void dispose() {
     _nameInput.dispose();
     _amountInput.dispose();
+    _countInput.dispose();
     _sourceFocus.dispose();
+    _dateFocus.dispose();
     for (final node in _stepFocusNodes) {
       node.dispose();
     }
@@ -115,6 +151,7 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
   void _goTo(_Step step) {
     setState(() {
       _step = step;
+      if (step != _Step.recap) _schedule = null;
       _invalidInput = false;
       _saveFailed = false;
     });
@@ -143,7 +180,15 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
     _name = null;
     _amountCents = null;
     _isPreorder = false;
-    _cadence = null;
+    _resetPattern();
+  }
+
+  void _resetPattern() {
+    _pattern = _PaymentPattern.once;
+    _installmentCount = InstallmentSchedule.defaultCount;
+    _countInput.text = _installmentCount.toString();
+    _firstInstallmentOn = null;
+    _schedule = null;
     _oneOffDate = null;
     _firstChargeOn = null;
   }
@@ -266,9 +311,7 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
     }
     setState(() {
       _isPreorder = !_isPreorder;
-      _cadence = null;
-      _oneOffDate = null;
-      _firstChargeOn = null;
+      _resetPattern();
     });
   }
 
@@ -294,14 +337,16 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
     _advance();
   }
 
-  void _selectCadence(RecurrenceCadence? cadence) {
+  void _selectPattern(_PaymentPattern pattern) {
     if (_step != _Step.recurrence ||
         !_canInteract ||
-        (_isPreorder && cadence != null)) {
+        (_isPreorder && pattern != _PaymentPattern.once)) {
       return;
     }
-    _cadence = cadence;
-    if (cadence != null) {
+    _pattern = pattern;
+    if (_isInstallment) {
+      _firstInstallmentOn ??= DateUtils.dateOnly(widget.now());
+    } else if (_cadence != null) {
       _firstChargeOn ??= DateUtils.dateOnly(widget.now());
     } else if (!_isPreorder) {
       _oneOffDate ??= DateUtils.dateOnly(widget.now());
@@ -309,24 +354,57 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
     _advance();
   }
 
-  void _confirmDate() {
-    if (_step == _Step.date && _selectedDate != null && _canInteract) {
-      _advance();
+  void _submitCount() {
+    if (_step != _Step.installmentCount || !_canInteract) return;
+    final text = _countInput.text.trim();
+    final count = RegExp(r'^[0-9]+$').hasMatch(text) ? int.tryParse(text) : null;
+    if (count == null ||
+        count < InstallmentSchedule.minCount ||
+        count > InstallmentSchedule.maxCount ||
+        count > _amountCents!) {
+      setState(() => _invalidInput = true);
+      _currentFocus.requestFocus();
+      return;
     }
+    _installmentCount = count;
+    _advance();
+  }
+
+  void _confirmDate() {
+    final date = _selectedDate;
+    if (_step != _Step.date || date == null || !_canInteract) return;
+    if (_isInstallment) {
+      if (date.isAfter(_latestFirstInstallment)) {
+        setState(() => _invalidInput = true);
+        _dateFocus.requestFocus();
+        return;
+      }
+      _schedule = InstallmentSchedule(
+        totalCents: _amountCents!,
+        count: _installmentCount,
+        firstPaymentOn: date,
+      );
+    }
+    _advance();
   }
 
   Future<void> _pickDate(_Step step) async {
     if (step != _step || !_canInteract) return;
-    final recurring = _cadence != null;
     final now = widget.now();
+    final selected = _selectedDate ?? now;
+    final lastOn = _isInstallment ? _latestFirstInstallment : null;
     final date = await pickEntryDate(
       context,
-      selectedOn: _selectedDate ?? now,
+      selectedOn: lastOn != null && selected.isAfter(lastOn) ? lastOn : selected,
+      lastOn: lastOn,
       now: now,
     );
     if (date == null || !mounted || step != _step || !_canInteract) return;
     setState(() {
-      if (recurring) {
+      _invalidInput = false;
+      if (_isInstallment) {
+        _firstInstallmentOn = date;
+      } else if (_cadence != null) {
         _firstChargeOn = date;
       } else {
         _oneOffDate = date;
@@ -343,7 +421,13 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
 
     final cadence = _cadence;
     try {
-      if (cadence == null) {
+      if (_isInstallment) {
+        await widget.store.addInstallmentPurchase(
+          name: _resolvedName,
+          schedule: _schedule!,
+          source: _source,
+        );
+      } else if (cadence == null) {
         await widget.store.addPayment(
           name: _resolvedName,
           amountCents: _amountCents!,
@@ -385,10 +469,7 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
         _typeLabel(strings),
         _isSubscription ? strings.serviceName : strings.expenseName,
       ),
-      _Step.date => (
-        _resolvedName,
-        _isPreorder ? strings.releaseDate : strings.firstChargeDate,
-      ),
+      _Step.date => (_resolvedName, _dateLabel(strings)),
       _ => (_resolvedName, stepLabel),
     };
     final stepNumber = (_path.indexOf(_step) + 1).toString().padLeft(2, '0');
@@ -398,6 +479,38 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
         ? ExpenseGlyphKind.preorder
         : ExpenseGlyphKind.payment;
     final choiceStep = _step == _Step.type || _step == _Step.recurrence;
+    final schedule = _schedule;
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (choiceStep)
+          SizedBox(
+            height: (MediaQuery.sizeOf(context).height * .38 - 162).clamp(
+              12.0,
+              168.0,
+            ),
+          ),
+        PaymentHeading(
+          composer: _step == _Step.type
+              ? null
+              : _step == _Step.nameEntry ||
+                    _step == _Step.service ||
+                    _source?.logoId == null
+              ? ExpenseGlyph(kind: glyph, size: 24)
+              : SourceTile(
+                  store: widget.store,
+                  logoId: _source!.logoId,
+                  kind: glyph,
+                ),
+          eyebrow: eyebrow,
+          title: title,
+          focusTitle: !_step.isInput,
+          focusNode: _step.isInput ? null : _currentFocus,
+        ),
+        const SizedBox(height: 20),
+        _buildStep(context),
+      ],
+    );
     return PopScope<bool>(
       // Back must see the new step even before the next build registers it.
       canPop: false,
@@ -408,37 +521,14 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
         onBack: _saving ? null : _back,
         stepLabel: strings.stepLabel(stepNumber, stepLabel),
         contentKey: ValueKey(_step),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (choiceStep)
-              SizedBox(
-                height: (MediaQuery.sizeOf(context).height * .38 - 162).clamp(
-                  12.0,
-                  168.0,
-                ),
+        sliverContent: schedule != null,
+        child: schedule == null
+            ? content
+            : InstallmentScheduleView(
+                schedule: schedule,
+                header: content,
+                footer: _saveFooter(context),
               ),
-            PaymentHeading(
-              composer: _step == _Step.type
-                  ? null
-                  : _step == _Step.nameEntry ||
-                        _step == _Step.service ||
-                        _source?.logoId == null
-                  ? ExpenseGlyph(kind: glyph, size: 24)
-                  : SourceTile(
-                      store: widget.store,
-                      logoId: _source!.logoId,
-                      kind: glyph,
-                    ),
-              eyebrow: eyebrow,
-              title: title,
-              focusTitle: !_step.isInput,
-              focusNode: _step.isInput ? null : _currentFocus,
-            ),
-            const SizedBox(height: 20),
-            _buildStep(context),
-          ],
-        ),
       ),
     );
   }
@@ -532,7 +622,7 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
                 kind: ExpenseGlyphKind.payment,
                 size: 24,
               ),
-              onPressed: () => _selectCadence(null),
+              onPressed: () => _selectPattern(_PaymentPattern.once),
             ),
           if (!_isPreorder) ...[
             if (!_isSubscription) const SizedBox(height: 13),
@@ -542,7 +632,7 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
                 kind: ExpenseGlyphKind.subscription,
                 size: 24,
               ),
-              onPressed: () => _selectCadence(RecurrenceCadence.monthly),
+              onPressed: () => _selectPattern(_PaymentPattern.monthly),
             ),
             const SizedBox(height: 13),
             PaymentChoice(
@@ -551,10 +641,35 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
                 kind: ExpenseGlyphKind.subscription,
                 size: 24,
               ),
-              onPressed: () => _selectCadence(RecurrenceCadence.yearly),
+              onPressed: () => _selectPattern(_PaymentPattern.yearly),
             ),
+            if (!_isSubscription) ...[
+              const SizedBox(height: 13),
+              PaymentChoice(
+                label: strings.installments,
+                image: const ExpenseGlyph(
+                  kind: ExpenseGlyphKind.payment,
+                  size: 24,
+                ),
+                onPressed: () => _selectPattern(_PaymentPattern.installments),
+              ),
+            ],
           ],
         ],
+      ),
+      _Step.installmentCount => _inputStep(
+        controller: _countInput,
+        label: strings.installmentCount,
+        errorText: _invalidInput ? strings.invalidInstallmentCount : null,
+        keyboardType: TextInputType.number,
+        onNext: _submitCount,
+        extra: PaymentProperty(
+          label: strings.purchaseTotal,
+          value: formatPaymentAmount(
+            BigInt.from(_amountCents!),
+            Localizations.localeOf(context),
+          ),
+        ),
       ),
       _Step.date => Column(
         children: [
@@ -567,7 +682,19 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
                     Localizations.localeOf(context),
                   ),
             onPressed: () => _pickDate(_Step.date),
+            focusNode: _dateFocus,
+            invalid: _invalidInput,
           ),
+          if (_invalidInput) ...[
+            const SizedBox(height: 10),
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                strings.invalidInstallmentDate,
+                style: TextStyle(color: HaloColors.of(context).error),
+              ),
+            ),
+          ],
           const SizedBox(height: 14),
           HaloPrimaryButton(
             label: strings.next,
@@ -633,28 +760,44 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
             if (sourceName != null && sourceName != name)
               PaymentProperty(label: strings.source, value: sourceName),
             PaymentProperty(
-              label: strings.amount,
+              label: _isInstallment ? strings.purchaseTotal : strings.amount,
               value: formatPaymentAmount(BigInt.from(_amountCents!), locale),
             ),
             PaymentProperty(
               label: strings.recurrence,
-              value: cadence == null
+              value: _isInstallment
+                  ? strings.installments
+                  : cadence == null
                   ? strings.oneOff
                   : formatRecurringCadence(cadence, strings),
             ),
+            if (_isInstallment)
+              PaymentProperty(
+                label: strings.installmentCount,
+                value: _installmentCount.toString(),
+              ),
             PaymentProperty(
-              label: cadence != null
-                  ? strings.firstChargeDate
-                  : _isPreorder
-                  ? strings.releaseDate
-                  : strings.paymentDate,
+              label: _dateLabel(strings),
               value: formatPaymentLongDate(_selectedDate!, locale),
-              onPressed: cadence == null ? () => _pickDate(_Step.recap) : null,
+              onPressed: _pattern == _PaymentPattern.once
+                  ? () => _pickDate(_Step.recap)
+                  : null,
               enabled: !_saving,
             ),
           ],
         ),
         const SizedBox(height: 14),
+        if (!_isInstallment) _saveFooter(context),
+      ],
+    );
+  }
+
+  Widget _saveFooter(BuildContext context) {
+    final strings = context.l10n;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
         if (_saveFailed) ...[
           Semantics(
             liveRegion: true,

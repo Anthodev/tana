@@ -6,6 +6,7 @@ import 'package:sqflite/sqflite.dart';
 import '../l10n/app_language.dart';
 import 'dashboard_icons.dart';
 import 'expense_source.dart';
+import 'installment.dart';
 import 'payment.dart';
 import 'recurrence.dart';
 
@@ -24,7 +25,8 @@ class PaymentStore {
   static const String _languageTable = 'language_preferences';
   static const String _sourcesTable = 'expense_sources';
   static const String _sourceLogosTable = 'selected_source_logos';
-  static const int _schemaVersion = 11;
+  static const String _installmentTable = 'installment_purchases';
+  static const int _schemaVersion = 12;
   static const String _civilDatePattern =
       '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]';
   static const int _postingSeriesBatchSize = 128;
@@ -68,6 +70,7 @@ CREATE TABLE payments(
           await _addSourceFavorite(database);
           await _createRecurringHistory(database);
           await _createLanguagePreferences(database);
+          await _createInstallmentPurchases(database);
         },
         onUpgrade: (database, oldVersion, newVersion) async {
           if (oldVersion < 2) await _createRecurringCharges(database);
@@ -86,6 +89,7 @@ CREATE TABLE payments(
           if (oldVersion < 9) await _createRecurringHistory(database);
           if (oldVersion < 10) await _createAddButtonPreferences(database);
           if (oldVersion < 11) await _createLanguagePreferences(database);
+          if (oldVersion < 12) await _createInstallmentPurchases(database);
         },
       ),
     );
@@ -171,6 +175,29 @@ CREATE TABLE language_preferences(
 ''');
   }
 
+  static Future<void> _createInstallmentPurchases(Database database) async {
+    await database.execute('''
+CREATE TABLE $_installmentTable(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  total_cents INTEGER NOT NULL CHECK(typeof(total_cents) = 'integer' AND total_cents >= installment_count),
+  installment_count INTEGER NOT NULL CHECK(typeof(installment_count) = 'integer' AND installment_count BETWEEN 2 AND 120),
+  first_payment_on TEXT NOT NULL CHECK(first_payment_on GLOB '$_civilDatePattern'),
+  last_payment_on TEXT NOT NULL CHECK(last_payment_on GLOB '$_civilDatePattern'),
+  source_id INTEGER REFERENCES $_sourcesTable(id) ON DELETE SET NULL,
+  source_name TEXT,
+  CHECK(last_payment_on >= first_payment_on)
+)
+''');
+    await database.execute(
+      'CREATE INDEX installment_purchases_dates '
+      'ON $_installmentTable(last_payment_on, first_payment_on)',
+    );
+    await database.execute(
+      'CREATE INDEX installment_purchases_source_id '
+      'ON $_installmentTable(source_id)',
+    );
+  }
   // Theme writes replace their entire row. Keep this preference independent.
   static Future<void> _createAddButtonPreferences(Database database) async {
     await database.execute('''
@@ -437,6 +464,29 @@ END
     );
   }
 
+  Future<InstallmentPurchase> addInstallmentPurchase({
+    required String name,
+    required InstallmentSchedule schedule,
+    ExpenseSource? source,
+  }) async {
+    final id = await _database.insert(_installmentTable, <String, Object?>{
+      'name': name,
+      'total_cents': schedule.totalCents,
+      'installment_count': schedule.count,
+      'first_payment_on': _dateKey(schedule.firstPaymentOn),
+      'last_payment_on': _dateKey(schedule.lastPaymentOn),
+      'source_id': source?.id,
+      'source_name': source?.name,
+    });
+    return InstallmentPurchase(
+      id: id,
+      name: name,
+      schedule: schedule,
+      sourceId: source?.id,
+      sourceName: source?.name,
+    );
+  }
+
   Future<RecurringCharge> addRecurringCharge({
     required RecurringKind kind,
     required String name,
@@ -698,6 +748,17 @@ END
     }
   }
 
+  Future<void> deleteInstallmentPurchase(int id) async {
+    final deleted = await _database.delete(
+      _installmentTable,
+      where: 'id = ?',
+      whereArgs: <Object?>[id],
+    );
+    if (deleted == 0) {
+      throw StateError('Installment purchase $id does not exist.');
+    }
+  }
+
   Future<MonthExpenses> readMonth(DateTime month) {
     final first = DateTime.utc(month.year, month.month, 1);
     final last = DateTime.utc(month.year, month.month + 1, 0);
@@ -765,6 +826,43 @@ WHERE occurrence.due_on BETWEEN ? AND ?
         expenseTotal += BigInt.from(occurrence.amountCents);
       }
 
+      final installments = await transaction.query(
+        _installmentTable,
+        columns: const [
+          'id',
+          'name',
+          'total_cents',
+          'installment_count',
+          'first_payment_on',
+          'source_id',
+          'source_name',
+        ],
+        where: 'last_payment_on >= ? AND first_payment_on <= ?',
+        whereArgs: <Object?>[firstKey, lastKey],
+      );
+      for (final row in installments) {
+        final purchase = InstallmentPurchase(
+          id: row['id'] as int,
+          name: row['name'] as String,
+          schedule: InstallmentSchedule(
+            totalCents: row['total_cents'] as int,
+            count: row['installment_count'] as int,
+            firstPaymentOn: _dateFromKey(row['first_payment_on'] as String),
+          ),
+          sourceId: row['source_id'] as int?,
+          sourceName: row['source_name'] as String?,
+        );
+        final due = purchase.schedule.dueIn(first);
+        if (due == null) {
+          throw StateError(
+            'Installment purchase ${purchase.id} has inconsistent dates.',
+          );
+        }
+        final occurrence = InstallmentOccurrence(purchase: purchase, due: due);
+        expenses.add(occurrence);
+        expenseTotal += BigInt.from(occurrence.amountCents);
+      }
+
       if (!last.isBefore(today)) {
         final candidates = await transaction.query(
           _recurringTable,
@@ -810,18 +908,8 @@ WHERE occurrence.due_on BETWEEN ? AND ?
         }
       }
 
-      expenses.sort((a, b) {
-        final byDate = a.date.compareTo(b.date);
-        if (byDate != 0) return byDate;
-        if (a is Payment && b is RecurringOccurrence) return -1;
-        if (a is RecurringOccurrence && b is Payment) return 1;
-        return a.id.compareTo(b.id);
-      });
-      preorders.sort((a, b) {
-        final byDate = a.date.compareTo(b.date);
-        if (byDate != 0) return byDate;
-        return a.id.compareTo(b.id);
-      });
+      expenses.sort(compareLedgerExpenses);
+      preorders.sort(compareLedgerExpenses);
       return MonthExpenses(
         expenses: expenses,
         preorders: preorders,

@@ -1,3 +1,4 @@
+import 'installment.dart';
 import 'recurrence.dart';
 
 sealed class LedgerExpense {
@@ -60,6 +61,38 @@ class RecurringOccurrence extends LedgerExpense {
   @override
   String get name => charge.name;
 }
+
+final class InstallmentOccurrence extends LedgerExpense {
+  const InstallmentOccurrence({required this.purchase, required this.due});
+
+  final InstallmentPurchase purchase;
+  final InstallmentDue due;
+
+  @override
+  int get id => purchase.id;
+  @override
+  String get name => purchase.name;
+  @override
+  DateTime get date => due.date;
+  @override
+  int get amountCents => due.amountCents;
+}
+
+/// Orders by date, then Payment (preorders included), RecurringOccurrence,
+/// InstallmentOccurrence, then id.
+int compareLedgerExpenses(LedgerExpense a, LedgerExpense b) {
+  final byDate = a.date.compareTo(b.date);
+  if (byDate != 0) return byDate;
+  final byType = _ledgerTypeRank(a).compareTo(_ledgerTypeRank(b));
+  if (byType != 0) return byType;
+  return a.id.compareTo(b.id);
+}
+
+int _ledgerTypeRank(LedgerExpense expense) => switch (expense) {
+  Payment() => 0,
+  RecurringOccurrence() => 1,
+  InstallmentOccurrence() => 2,
+};
 
 class MonthExpenses {
   MonthExpenses({

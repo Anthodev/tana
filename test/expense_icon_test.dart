@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tana/payments/expense_icon.dart';
 import 'package:tana/payments/expense_source.dart';
+import 'package:tana/payments/installment.dart';
 import 'package:tana/payments/payment.dart';
 import 'package:tana/payments/payment_store.dart';
 import 'package:tana/payments/recurrence.dart';
@@ -53,6 +54,21 @@ void main() {
     date: date,
     sourceName: 'Ancien nom',
   );
+  final schedule = InstallmentSchedule(
+    totalCents: 10000,
+    count: 3,
+    firstPaymentOn: date,
+  );
+  InstallmentOccurrence installment(int? sourceId) => InstallmentOccurrence(
+    purchase: InstallmentPurchase(
+      id: 3,
+      name: 'Casque',
+      schedule: schedule,
+      sourceId: sourceId,
+      sourceName: 'Ancien nom',
+    ),
+    due: schedule.dueAt(1),
+  );
   Widget icons(_Store store) => MaterialApp(
     home: ExpenseIconScope(
       store: store,
@@ -62,6 +78,8 @@ void main() {
             payment(7),
             payment(7, preorder: true),
             subscription,
+            installment(7),
+            installment(null),
             payment(null),
             payment(9),
           ])
@@ -78,7 +96,7 @@ void main() {
   );
 
   testWidgets(
-    'one catalog per store, live IDs only, including recurring and preorders',
+    'one catalog per store, live IDs only, including recurring, preorders and installments',
     (tester) async {
       final store = _Store();
       await tester.pumpWidget(icons(store));
@@ -90,7 +108,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.pumpWidget(icons(store));
       expect(store.reads, 1);
-      expect(find.byType(SourceLogoImage), findsNWidgets(3));
+      expect(find.byType(SourceLogoImage), findsNWidgets(4));
       expect(subscription.sourceName, 'Ancien nom');
 
       final next = _Store();
@@ -98,7 +116,7 @@ void main() {
       expect(find.byType(SourceLogoImage), findsNothing);
       next.catalog.completeError(StateError('unavailable'));
       await tester.pumpAndSettle();
-      expect(find.byType(ExpenseGlyph), findsNWidgets(5));
+      expect(find.byType(ExpenseGlyph), findsNWidgets(7));
       expect(next.reads, 1);
     },
   );
@@ -162,6 +180,8 @@ void main() {
           ExpenseGlyphKind.payment,
           ExpenseGlyphKind.preorder,
           ExpenseGlyphKind.subscription,
+          ExpenseGlyphKind.payment,
+          ExpenseGlyphKind.payment,
           ExpenseGlyphKind.payment,
           ExpenseGlyphKind.payment,
         ],

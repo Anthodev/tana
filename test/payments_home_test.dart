@@ -14,6 +14,7 @@ import 'package:tana/halo/halo.dart';
 import 'package:tana/l10n/app_language.dart';
 import 'package:tana/l10n/l10n.dart';
 import 'package:tana/main.dart';
+import 'package:tana/payments/installment.dart';
 import 'package:tana/payments/payment.dart';
 import 'package:tana/payments/payment_format.dart';
 import 'package:tana/payments/payment_store.dart';
@@ -209,6 +210,46 @@ void main() {
     tester.view.physicalSize = logicalSize;
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
+  }
+
+  /// Café (2 €, 10 Feb), Netflix (3 € monthly from 15 Jan), Jeu preorder
+  /// (4 €, 20 Feb) and Casque in 3 installments from 31 Jan 2027, whose
+  /// February due is 33,33 € on 28 Feb.
+  Future<void> seedFebruaryMix(
+    WidgetTester tester, {
+    bool includePreorders = true,
+  }) async {
+    await tester.runAsync(() async {
+      if (!includePreorders) {
+        await store!.setIncludePreorders(false);
+      }
+      await store!.addPayment(
+        name: 'Café',
+        amountCents: 200,
+        date: DateTime(2027, 2, 10),
+      );
+      await store!.addRecurringCharge(
+        kind: RecurringKind.subscription,
+        name: 'Netflix',
+        amountCents: 300,
+        cadence: RecurrenceCadence.monthly,
+        firstChargeOn: DateTime(2027, 1, 15),
+      );
+      await store!.addPayment(
+        name: 'Jeu',
+        amountCents: 400,
+        date: DateTime(2027, 2, 20),
+        isPreorder: true,
+      );
+      await store!.addInstallmentPurchase(
+        name: 'Casque',
+        schedule: InstallmentSchedule(
+          totalCents: 10000,
+          count: 3,
+          firstPaymentOn: DateTime(2027, 1, 31),
+        ),
+      );
+    });
   }
 
   testWidgets('shelf FAB honours persisted side, settings and safe edges', (
@@ -2987,6 +3028,311 @@ void main() {
 
     await disposeApp(tester);
     semantics.dispose();
+  });
+
+  testWidgets('shows an installment due included in the month total', (
+    tester,
+  ) async {
+    setSurface(tester, const Size(390, 844));
+    await openTestStore(tester);
+    final semantics = tester.ensureSemantics();
+    await seedFebruaryMix(tester);
+
+    await tester.pumpWidget(
+      buildApp(
+        openStore: () async => store!,
+        now: () => DateTime(2027, 2, 28),
+      ),
+    );
+    await pumpUntilIdle(tester);
+
+    expect(find.text('Février 2027'), findsOneWidget);
+    expect(find.bySemanticsLabel('Total du mois en cours'), findsOneWidget);
+    // 2,00 + 3,00 + 33,33 expenses + 4,00 preorder.
+    expect(find.text('42,33\u00a0€'), findsOneWidget);
+    expect(find.text('Précommandes du mois incluses.'), findsOneWidget);
+    expect(find.text('Casque'), findsOneWidget);
+    expect(find.text('Mensualité 2/3'), findsOneWidget);
+    expect(find.text('33,33\u00a0€'), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(
+        '28 février 2027, Casque, Mensualité 2/3, 33,33\u00a0€',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.bySemanticsLabel(
+        '28 février 2027 · Mensualité 2/3 · Casque · 33,33\u00a0€',
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+    await disposeApp(tester);
+    semantics.dispose();
+  });
+
+  testWidgets('keeps an installment due when preorders leave the total', (
+    tester,
+  ) async {
+    setSurface(tester, const Size(390, 844));
+    await openTestStore(tester);
+    await seedFebruaryMix(tester, includePreorders: false);
+
+    await tester.pumpWidget(
+      buildApp(
+        openStore: () async => store!,
+        now: () => DateTime(2027, 2, 28),
+      ),
+    );
+    await pumpUntilIdle(tester);
+
+    expect(find.text('Février 2027'), findsOneWidget);
+    // 2,00 + 3,00 + 33,33 expenses; the 4,00 preorder is excluded.
+    expect(find.text('38,33\u00a0€'), findsOneWidget);
+    expect(find.text('42,33\u00a0€'), findsNothing);
+    expect(find.text('Précommandes du mois exclues.'), findsOneWidget);
+    expect(find.text('Jeu'), findsOneWidget);
+    expect(find.text('Casque'), findsOneWidget);
+    expect(find.text('Mensualité 2/3'), findsOneWidget);
+    expect(find.text('33,33\u00a0€'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await disposeApp(tester);
+  });
+
+  testWidgets('orders a mixed day, badges it and restores focus from it', (
+    tester,
+  ) async {
+    setSurface(tester, const Size(390, 844));
+    await openTestStore(tester);
+    final semantics = tester.ensureSemantics();
+    await tester.runAsync(() async {
+      await store!.addPayment(
+        name: 'Café',
+        amountCents: 200,
+        date: DateTime(2027, 2, 28),
+      );
+      await store!.addPayment(
+        name: 'Jeu',
+        amountCents: 400,
+        date: DateTime(2027, 2, 28),
+        isPreorder: true,
+      );
+      await store!.addRecurringCharge(
+        kind: RecurringKind.subscription,
+        name: 'Netflix',
+        amountCents: 300,
+        cadence: RecurrenceCadence.monthly,
+        firstChargeOn: DateTime(2027, 1, 28),
+      );
+      await store!.addInstallmentPurchase(
+        name: 'Casque',
+        schedule: InstallmentSchedule(
+          totalCents: 10000,
+          count: 3,
+          firstPaymentOn: DateTime(2027, 1, 31),
+        ),
+      );
+    });
+
+    LedgerExpense? openedExpense;
+    var pendingOpen = Completer<void>();
+    await tester.pumpWidget(
+      buildApp(
+        openStore: () async => store!,
+        now: () => DateTime(2027, 2, 28),
+        onOpenExpense: (store, expense, onChanged) {
+          openedExpense = expense;
+          return pendingOpen.future;
+        },
+      ),
+    );
+    await pumpUntilIdle(tester);
+
+    // 2,00 + 3,00 + 33,33 expenses + 4,00 preorder, all on 28 February.
+    expect(find.text('42,33\u00a0€'), findsOneWidget);
+    final day = find.bySemanticsLabel(
+      '28 février 2027 · Paiement · Café, Précommande · Jeu, '
+      'Abonnement · Netflix, Mensualité 2/3 · Casque · 42,33\u00a0€',
+    );
+    expect(day, findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is Text &&
+            widget.data == '4' &&
+            widget.style?.fontSize == 11,
+      ),
+      findsOneWidget,
+      reason: 'the day badge counts all four entries',
+    );
+
+    await tester.tap(day);
+    await tester.pumpAndSettle();
+    expect(find.text('28 février 2027'), findsOneWidget);
+
+    // Payment (preorder included), recurring, then installment.
+    final tops = [
+      for (final name in ['Café', 'Jeu', 'Netflix', 'Casque'])
+        tester.getTopLeft(find.text(name)).dy,
+    ];
+    expect(tops, orderedEquals(tops.toList()..sort()));
+    expect(find.text('Mensualité 2/3'), findsOneWidget);
+    expect(find.text('33,33\u00a0€'), findsOneWidget);
+
+    await tester.tap(find.text('Casque'));
+    await tester.pump();
+    expect(openedExpense, isA<InstallmentOccurrence>());
+    final occurrence = openedExpense! as InstallmentOccurrence;
+    expect(occurrence.purchase.name, 'Casque');
+    expect(occurrence.due.number, 2);
+    expect(occurrence.purchase.schedule.count, 3);
+    expect(occurrence.due.amountCents, 3333);
+    expect(occurrence.date, DateTime.utc(2027, 2, 28));
+
+    pendingOpen.complete();
+    await tester.pump();
+    expect(
+      Focus.of(tester.element(find.text('Casque'))).hasPrimaryFocus,
+      isTrue,
+      reason: 'the day row keeps focus when its detail returns',
+    );
+
+    await tester.tap(find.text('Retour'));
+    await tester.pumpAndSettle();
+    expect(find.text('28 février 2027'), findsNothing);
+    expect(
+      tester.getSemantics(day).getSemanticsData().flagsCollection.isFocused,
+      Tristate.isTrue,
+      reason: 'the calendar day keeps focus after Retour',
+    );
+    expect(tester.takeException(), isNull);
+    await disposeApp(tester);
+    semantics.dispose();
+  });
+
+  testWidgets('opens a lone installment day directly and restores focus', (
+    tester,
+  ) async {
+    setSurface(tester, const Size(390, 844));
+    await openTestStore(tester);
+    final semantics = tester.ensureSemantics();
+    await tester.runAsync(() async {
+      await store!.addInstallmentPurchase(
+        name: 'Casque',
+        schedule: InstallmentSchedule(
+          totalCents: 10000,
+          count: 3,
+          firstPaymentOn: DateTime(2027, 1, 31),
+        ),
+      );
+    });
+
+    LedgerExpense? openedExpense;
+    var pendingOpen = Completer<void>();
+    await tester.pumpWidget(
+      buildApp(
+        openStore: () async => store!,
+        now: () => DateTime(2027, 2, 28),
+        onOpenExpense: (store, expense, onChanged) {
+          openedExpense = expense;
+          return pendingOpen.future;
+        },
+      ),
+    );
+    await pumpUntilIdle(tester);
+
+    final day = find.bySemanticsLabel(
+      '28 février 2027 · Mensualité 2/3 · Casque · 33,33\u00a0€',
+    );
+    expect(day, findsOneWidget);
+    await tester.tap(day);
+    await tester.pump();
+
+    // A single-entry day opens its detail without an intermediate day page.
+    expect(openedExpense, isA<InstallmentOccurrence>());
+    expect(find.text('28 février 2027'), findsNothing);
+    expect((openedExpense! as InstallmentOccurrence).due.number, 2);
+
+    pendingOpen.complete();
+    await tester.pumpAndSettle();
+    expect(
+      tester.getSemantics(day).getSemanticsData().flagsCollection.isFocused,
+      Tristate.isTrue,
+      reason: 'the calendar day keeps focus when the detail returns',
+    );
+    expect(tester.takeException(), isNull);
+    await disposeApp(tester);
+    semantics.dispose();
+  });
+
+  testWidgets('a future purchase leaves the current month untouched', (
+    tester,
+  ) async {
+    setSurface(tester, const Size(390, 844));
+    await openTestStore(tester);
+    await tester.runAsync(() async {
+      await store!.addPayment(
+        name: 'Café',
+        amountCents: 200,
+        date: DateTime(2027, 1, 10),
+      );
+      await store!.addInstallmentPurchase(
+        name: 'Casque',
+        schedule: InstallmentSchedule(
+          totalCents: 10000,
+          count: 3,
+          firstPaymentOn: DateTime(2027, 2, 28),
+        ),
+      );
+    });
+
+    await tester.pumpWidget(
+      buildApp(
+        openStore: () async => store!,
+        now: () => DateTime(2027, 1, 15),
+      ),
+    );
+    await pumpUntilIdle(tester);
+
+    // January stays displayed with its own total; February's due is absent.
+    // The 2,00 € total and the Café row show the same amount.
+    expect(find.text('Janvier 2027'), findsOneWidget);
+    expect(find.text('2,00\u00a0€'), findsNWidgets(2));
+    expect(find.text('Casque'), findsNothing);
+    expect(find.textContaining('Mensualité'), findsNothing);
+
+    await tester.tap(_monthControl('Mois suivant'));
+    await pumpUntilIdle(tester);
+    expect(find.text('Février 2027'), findsOneWidget);
+    expect(find.text('Casque'), findsOneWidget);
+    expect(find.text('Mensualité 1/3'), findsOneWidget);
+    expect(find.text('33,33\u00a0€'), findsNWidgets(2));
+
+    await tester.tap(_monthControl('Mois suivant'));
+    await pumpUntilIdle(tester);
+    expect(find.text('Mars 2027'), findsOneWidget);
+    expect(find.text('Mensualité 2/3'), findsOneWidget);
+    expect(find.text('33,33\u00a0€'), findsNWidgets(2));
+
+    await tester.tap(_monthControl('Mois suivant'));
+    await pumpUntilIdle(tester);
+    expect(find.text('Avril 2027'), findsOneWidget);
+    expect(find.text('Mensualité 3/3'), findsOneWidget);
+    expect(find.text('33,34\u00a0€'), findsNWidgets(2));
+
+    await tester.tap(_monthControl('Mois suivant'));
+    await pumpUntilIdle(tester);
+    expect(find.text('Mai 2027'), findsOneWidget);
+    expect(find.text('Casque'), findsNothing);
+    expect(find.text('0,00\u00a0€'), findsOneWidget);
+
+    await tester.tap(_monthControl('Mois en cours'));
+    await pumpUntilIdle(tester);
+    expect(find.text('Janvier 2027'), findsOneWidget);
+    expect(find.text('2,00\u00a0€'), findsNWidgets(2));
+    expect(find.text('Casque'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await disposeApp(tester);
   });
 
   for (final size in const <Size>[Size(390, 844), Size(320, 640)]) {

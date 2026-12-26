@@ -88,6 +88,10 @@ class ExpenseIcon extends StatelessWidget {
             ? ExpenseGlyphKind.subscription
             : ExpenseGlyphKind.payment,
       ),
+      InstallmentOccurrence(:final purchase) => (
+        purchase.sourceId,
+        ExpenseGlyphKind.payment,
+      ),
     };
     final catalog = context
         .dependOnInheritedWidgetOfExactType<_IconData>()

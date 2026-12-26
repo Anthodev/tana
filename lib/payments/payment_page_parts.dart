@@ -208,12 +208,16 @@ class PaymentProperty extends StatelessWidget {
     required this.value,
     this.onPressed,
     this.enabled = true,
+    this.focusNode,
+    this.invalid = false,
   });
 
   final String label;
   final String value;
   final VoidCallback? onPressed;
   final bool enabled;
+  final FocusNode? focusNode;
+  final bool invalid;
 
   @override
   Widget build(BuildContext context) {
@@ -259,9 +263,24 @@ class PaymentProperty extends StatelessWidget {
     if (onPressed == null) {
       return Padding(padding: padding, child: row);
     }
+    final style = paymentControlStyle(
+      context,
+      padding: padding,
+      minHeight: 44,
+    );
     return TextButton(
       onPressed: enabled ? onPressed : null,
-      style: paymentControlStyle(context, padding: padding, minHeight: 44),
+      focusNode: focusNode,
+      style: invalid
+          ? style.copyWith(
+              side: WidgetStateProperty.resolveWith(
+                (states) => BorderSide(
+                  color: colors.error,
+                  width: states.contains(WidgetState.focused) ? 3 : 1,
+                ),
+              ),
+            )
+          : style,
       child: row,
     );
   }

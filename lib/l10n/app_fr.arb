@@ -112,6 +112,28 @@
   "yearly": "Annuelle",
   "everyMonth": "Tous les mois",
   "everyYear": "Tous les ans",
+  "installments": "Mensualités",
+  "installmentNumber": "Mensualité {number}/{count}",
+  "@installmentNumber": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "installmentCount": "Nombre de mensualités",
+  "purchaseTotal": "Total de l’achat",
+  "firstInstallmentDate": "Date de la première mensualité",
+  "installmentSchedule": "Échéancier",
+  "invalidInstallmentCount": "Choisissez de 2 à 120 mensualités, avec un montant positif pour chacune.",
+  "invalidInstallmentDate": "La dernière mensualité doit précéder l’an 10000.",
+  "deletePurchase": "Supprimer l’achat",
+  "deletePurchaseTitle": "Supprimer cet achat ?",
+  "deletePurchaseMessage": "Toutes les mensualités de cet achat seront définitivement supprimées, y compris les mensualités passées.",
+  "deletePurchaseFailed": "Impossible de supprimer l’achat.",
   "paymentDate": "Date du paiement",
   "releaseDate": "Date de sortie",
   "firstChargeDate": "Date du premier prélèvement",
