@@ -26,7 +26,7 @@ class PaymentStore {
   static const String _sourcesTable = 'expense_sources';
   static const String _sourceLogosTable = 'selected_source_logos';
   static const String _installmentTable = 'installment_purchases';
-  static const int _schemaVersion = 12;
+  static const int _schemaVersion = 13;
   static const String _civilDatePattern =
       '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]';
   static const int _postingSeriesBatchSize = 128;
@@ -71,6 +71,7 @@ CREATE TABLE payments(
           await _createRecurringHistory(database);
           await _createLanguagePreferences(database);
           await _createInstallmentPurchases(database);
+          await _addSplitTotal(database);
         },
         onUpgrade: (database, oldVersion, newVersion) async {
           if (oldVersion < 2) await _createRecurringCharges(database);
@@ -90,6 +91,7 @@ CREATE TABLE payments(
           if (oldVersion < 10) await _createAddButtonPreferences(database);
           if (oldVersion < 11) await _createLanguagePreferences(database);
           if (oldVersion < 12) await _createInstallmentPurchases(database);
+          if (oldVersion < 13) await _addSplitTotal(database);
         },
       ),
     );
@@ -121,7 +123,9 @@ CREATE TABLE recurring_charges(
     await database.execute(
       'UPDATE $_recurringTable SET next_due_on = first_charge_on',
     );
-    await database.execute('DROP INDEX IF EXISTS recurring_charges_first_charge_on');
+    await database.execute(
+      'DROP INDEX IF EXISTS recurring_charges_first_charge_on',
+    );
     await database.execute(
       'CREATE INDEX recurring_charges_next_due_on '
       'ON $_recurringTable(next_due_on)',
@@ -155,6 +159,13 @@ CREATE TABLE ledger_preferences(
   include_preorders INTEGER NOT NULL CHECK(include_preorders IN (0, 1))
 )
 ''');
+  }
+
+  static Future<void> _addSplitTotal(Database database) async {
+    await database.execute(
+      'ALTER TABLE $_preferencesTable ADD COLUMN split_total '
+      'INTEGER NOT NULL DEFAULT 0 CHECK(split_total IN (0, 1))',
+    );
   }
 
   static Future<void> _createAppearancePreferences(Database database) async {
@@ -198,6 +209,7 @@ CREATE TABLE $_installmentTable(
       'ON $_installmentTable(source_id)',
     );
   }
+
   // Theme writes replace their entire row. Keep this preference independent.
   static Future<void> _createAddButtonPreferences(Database database) async {
     await database.execute('''
@@ -300,7 +312,8 @@ END
         'logo_id',
         'is_favorite',
       ],
-      orderBy: 'is_favorite DESC, is_builtin, '
+      orderBy:
+          'is_favorite DESC, is_builtin, '
           'CASE WHEN is_builtin = 0 THEN name_key END, id',
     );
     return <ExpenseSource>[
@@ -539,9 +552,18 @@ END
       _checkEffectiveDate(effective, today);
       await _postPastDues(transaction, today, seriesId: seriesId);
       final row = await _recurringSeriesRow(transaction, seriesId);
-      await _checkPostedBoundary(transaction, seriesId, effective, effectiveKey);
+      await _checkPostedBoundary(
+        transaction,
+        seriesId,
+        effective,
+        effectiveKey,
+      );
       if (_chargeFromRow(row).nextDueOnOrAfter(effective) == null) {
-        throw ArgumentError.value(effectiveOn, 'effectiveOn', 'No eligible due.');
+        throw ArgumentError.value(
+          effectiveOn,
+          'effectiveOn',
+          'No eligible due.',
+        );
       }
 
       final updated = await transaction.update(
@@ -575,7 +597,12 @@ END
       if (row['ends_on'] != null) {
         throw StateError('Recurring series $seriesId already has an end date.');
       }
-      await _checkPostedBoundary(transaction, seriesId, effective, effectiveKey);
+      await _checkPostedBoundary(
+        transaction,
+        seriesId,
+        effective,
+        effectiveKey,
+      );
 
       final cursor = row['next_due_on'] as String?;
       await transaction.update(
@@ -668,21 +695,26 @@ END
     });
   }
 
-  Future<bool> readIncludePreorders() async {
+  Future<LedgerPreferences> readLedgerPreferences() async {
     final rows = await _database.query(
       _preferencesTable,
-      columns: const <String>['include_preorders'],
+      columns: const <String>['include_preorders', 'split_total'],
       where: 'id = ?',
       whereArgs: <Object?>[1],
     );
-    if (rows.isEmpty) return true;
-    return rows.single['include_preorders'] == 1;
+    if (rows.isEmpty) return defaultLedgerPreferences;
+    final row = rows.single;
+    return (
+      includePreorders: row['include_preorders'] == 1,
+      splitTotal: row['split_total'] == 1,
+    );
   }
 
-  Future<void> setIncludePreorders(bool include) async {
+  Future<void> setLedgerPreferences(LedgerPreferences preferences) async {
     await _database.insert(_preferencesTable, <String, Object?>{
       'id': 1,
-      'include_preorders': include ? 1 : 0,
+      'include_preorders': preferences.includePreorders ? 1 : 0,
+      'split_total': preferences.splitTotal ? 1 : 0,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
@@ -770,8 +802,30 @@ END
 
       final expenses = <LedgerExpense>[];
       final preorders = <Payment>[];
-      var expenseTotal = BigInt.zero;
-      var preorderTotal = BigInt.zero;
+      var expenseToDate = BigInt.zero;
+      var expenseExpected = BigInt.zero;
+      var preorderToDate = BigInt.zero;
+      var preorderExpected = BigInt.zero;
+
+      void collect(LedgerExpense entry) {
+        final amount = BigInt.from(entry.amountCents);
+        if (entry is Payment && entry.isPreorder) {
+          preorders.add(entry);
+          if (entry.date.isAfter(today)) {
+            preorderExpected += amount;
+          } else {
+            preorderToDate += amount;
+          }
+        } else {
+          expenses.add(entry);
+          if (entry.date.isAfter(today)) {
+            expenseExpected += amount;
+          } else {
+            expenseToDate += amount;
+          }
+        }
+      }
+
       final payments = await transaction.query(
         _table,
         columns: const [
@@ -796,13 +850,7 @@ END
           sourceId: row['source_id'] as int?,
           sourceName: row['source_name'] as String?,
         );
-        if (payment.isPreorder) {
-          preorders.add(payment);
-          preorderTotal += BigInt.from(payment.amountCents);
-        } else {
-          expenses.add(payment);
-          expenseTotal += BigInt.from(payment.amountCents);
-        }
+        collect(payment);
       }
 
       final booked = await transaction.rawQuery(
@@ -822,8 +870,7 @@ WHERE occurrence.due_on BETWEEN ? AND ?
           amountCents: row['due_amount_cents'] as int,
           sourceName: row['due_source_name'] as String?,
         );
-        expenses.add(occurrence);
-        expenseTotal += BigInt.from(occurrence.amountCents);
+        collect(occurrence);
       }
 
       final installments = await transaction.query(
@@ -859,8 +906,7 @@ WHERE occurrence.due_on BETWEEN ? AND ?
           );
         }
         final occurrence = InstallmentOccurrence(purchase: purchase, due: due);
-        expenses.add(occurrence);
-        expenseTotal += BigInt.from(occurrence.amountCents);
+        collect(occurrence);
       }
 
       if (!last.isBefore(today)) {
@@ -895,7 +941,7 @@ WHERE occurrence.due_on BETWEEN ? AND ?
                 }
               }
             }
-            expenses.add(
+            collect(
               RecurringOccurrence(
                 charge: charge,
                 date: due,
@@ -903,7 +949,6 @@ WHERE occurrence.due_on BETWEEN ? AND ?
                 sourceName: charge.sourceName,
               ),
             );
-            expenseTotal += BigInt.from(amountCents);
           }
         }
       }
@@ -913,15 +958,25 @@ WHERE occurrence.due_on BETWEEN ? AND ?
       return MonthExpenses(
         expenses: expenses,
         preorders: preorders,
-        expenseTotalCents: expenseTotal,
-        preorderTotalCents: preorderTotal,
+        expenseSplit: (
+          toDateCents: expenseToDate,
+          expectedCents: expenseExpected,
+        ),
+        preorderSplit: (
+          toDateCents: preorderToDate,
+          expectedCents: preorderExpected,
+        ),
       );
     });
   }
 
   static void _checkRecurringAmount(int amountCents) {
     if (amountCents <= 0) {
-      throw ArgumentError.value(amountCents, 'amountCents', 'Must be positive.');
+      throw ArgumentError.value(
+        amountCents,
+        'amountCents',
+        'Must be positive.',
+      );
     }
   }
 
@@ -997,7 +1052,9 @@ WHERE occurrence.due_on BETWEEN ? AND ?
     while (true) {
       final rows = await transaction.query(
         _recurringTable,
-        where: seriesId == null ? 'next_due_on < ?' : 'next_due_on < ? AND id = ?',
+        where: seriesId == null
+            ? 'next_due_on < ?'
+            : 'next_due_on < ? AND id = ?',
         whereArgs: <Object?>[todayKey, ?seriesId],
         orderBy: 'next_due_on, id',
         limit: _postingSeriesBatchSize,
@@ -1076,7 +1133,11 @@ JOIN $_recurringPricesTable AS price ON price.series_id = charge.id
 WHERE $seriesWhere
 ORDER BY price.series_id, price.effective_on
 ''',
-      <Object?>[if (firstKey != null) ...[firstKey, firstKey], lastKey, ...seriesArgs],
+      <Object?>[
+        if (firstKey != null) ...[firstKey, firstKey],
+        lastKey,
+        ...seriesArgs,
+      ],
     );
     final prices = <int, List<_DatedPrice>>{};
     for (final row in rows) {
@@ -1097,7 +1158,11 @@ ORDER BY price.series_id, price.effective_on
 
   static String _dateKey(DateTime date) {
     if (date.year < 1 || date.year > 9999) {
-      throw ArgumentError.value(date, 'date', 'Year must be between 1 and 9999.');
+      throw ArgumentError.value(
+        date,
+        'date',
+        'Year must be between 1 and 9999.',
+      );
     }
     final year = date.year.toString().padLeft(4, '0');
     final month = date.month.toString().padLeft(2, '0');

@@ -94,21 +94,39 @@ int _ledgerTypeRank(LedgerExpense expense) => switch (expense) {
   InstallmentOccurrence() => 2,
 };
 
+typedef SplitTotal = ({BigInt toDateCents, BigInt expectedCents});
+
+typedef LedgerPreferences = ({bool includePreorders, bool splitTotal});
+
+const LedgerPreferences defaultLedgerPreferences = (
+  includePreorders: true,
+  splitTotal: false,
+);
+
 class MonthExpenses {
   MonthExpenses({
     required List<LedgerExpense> expenses,
     required List<Payment> preorders,
-    required this._expenseTotalCents,
-    required this._preorderTotalCents,
+    required this._expenseSplit,
+    required this._preorderSplit,
   }) : expenses = List<LedgerExpense>.unmodifiable(expenses),
        preorders = List<Payment>.unmodifiable(preorders);
 
   final List<LedgerExpense> expenses;
   final List<Payment> preorders;
-  final BigInt _expenseTotalCents;
-  final BigInt _preorderTotalCents;
+  final SplitTotal _expenseSplit;
+  final SplitTotal _preorderSplit;
 
-  BigInt totalCents({required bool includePreorders}) => includePreorders
-      ? _expenseTotalCents + _preorderTotalCents
-      : _expenseTotalCents;
+  SplitTotal splitCents({required bool includePreorders}) => includePreorders
+      ? (
+          toDateCents: _expenseSplit.toDateCents + _preorderSplit.toDateCents,
+          expectedCents:
+              _expenseSplit.expectedCents + _preorderSplit.expectedCents,
+        )
+      : _expenseSplit;
+
+  BigInt totalCents({required bool includePreorders}) {
+    final split = splitCents(includePreorders: includePreorders);
+    return split.toDateCents + split.expectedCents;
+  }
 }

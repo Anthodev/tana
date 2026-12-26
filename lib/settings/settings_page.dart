@@ -7,12 +7,13 @@ import 'package:material_ui/material_ui.dart';
 import '../halo/halo.dart';
 import '../l10n/app_language.dart';
 import '../l10n/l10n.dart';
+import '../payments/payment.dart';
 import '../payments/payment_page_parts.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({
     super.key,
-    required this.includePreorders,
+    required this.preferences,
     required this.onCommit,
     required this.themeMode,
     required this.onThemeCommit,
@@ -23,8 +24,8 @@ class SettingsPage extends StatefulWidget {
     this.onAddOnLeftCommit,
   }) : assert((readAddOnLeft == null) == (onAddOnLeftCommit == null));
 
-  final bool includePreorders;
-  final Future<void> Function(bool include) onCommit;
+  final LedgerPreferences preferences;
+  final Future<void> Function(LedgerPreferences preferences) onCommit;
   final ValueListenable<ThemeMode> themeMode;
   final Future<void> Function(ThemeMode mode) onThemeCommit;
   final ValueListenable<AppLanguage> language;
@@ -37,15 +38,16 @@ class SettingsPage extends StatefulWidget {
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
-enum _Preference { theme, position, preorders, language }
+enum _Preference { theme, position, totalDisplay, language }
+
+enum _TotalMode { include, exclude, split }
 
 class _SettingsPageState extends State<SettingsPage> {
-  late bool _includePreorders = widget.includePreorders;
+  late LedgerPreferences _preferences = widget.preferences;
   bool? _addOnLeft;
   bool _readFailed = false;
   bool _saving = false;
   _Preference? _failed;
-  bool _showSwitchFocus = false;
   bool _sourcesOpen = false;
   final FocusNode _sourcesFocus = FocusNode(debugLabel: 'settings-sources');
   final FocusNode _titleFocus = FocusNode(
@@ -63,6 +65,25 @@ class _SettingsPageState extends State<SettingsPage> {
   final _languageFocus = {
     for (final language in AppLanguage.values)
       language: FocusNode(debugLabel: 'settings-language-${language.name}'),
+  };
+  final _totalFocus = {
+    for (final mode in _TotalMode.values)
+      mode: FocusNode(debugLabel: 'settings-total-${mode.name}'),
+  };
+
+  _TotalMode get _totalMode => _preferences.splitTotal
+      ? _TotalMode.split
+      : _preferences.includePreorders
+      ? _TotalMode.include
+      : _TotalMode.exclude;
+
+  LedgerPreferences _selection(_TotalMode mode) => switch (mode) {
+    _TotalMode.include => defaultLedgerPreferences,
+    _TotalMode.exclude => (includePreorders: false, splitTotal: false),
+    _TotalMode.split => (
+      includePreorders: _preferences.includePreorders,
+      splitTotal: true,
+    ),
   };
 
   @override
@@ -84,6 +105,7 @@ class _SettingsPageState extends State<SettingsPage> {
       ..._themeFocus.values,
       ..._positionFocus.values,
       ..._languageFocus.values,
+      ..._totalFocus.values,
     ]) {
       node.dispose();
     }
@@ -120,15 +142,6 @@ class _SettingsPageState extends State<SettingsPage> {
         _sourcesFocus.requestFocus();
       }
     }
-  }
-
-  Future<void> _toggle() {
-    final include = !_includePreorders;
-    return _savePreference(
-      _Preference.preorders,
-      () => widget.onCommit(include),
-      onCommitted: () => _includePreorders = include,
-    );
   }
 
   Future<void> _savePreference(
@@ -203,7 +216,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 child: HaloContent(
                   scrollable: true,
                   padding: EdgeInsets.fromLTRB(gutter, 24, gutter, 36),
-                  child: _preferences(colors),
+                  child: _buildPreferences(colors),
                 ),
               ),
             ),
@@ -213,7 +226,7 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  Widget _preferences(HaloColors colors) {
+  Widget _buildPreferences(HaloColors colors) {
     final strings = context.l10n;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -251,7 +264,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         if (widget.readAddOnLeft != null)
           _block(colors, _Preference.position, _position(colors)),
-        _block(colors, _Preference.preorders, _buildSwitch(context, colors)),
+        _block(colors, _Preference.totalDisplay, _totalDisplay(colors)),
         _sourcesButton(colors),
         _block(
           colors,
@@ -412,6 +425,56 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  Widget _totalDisplay(HaloColors colors) {
+    final strings = context.l10n;
+    final split = _totalMode == _TotalMode.split;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _segment<_TotalMode>(
+          colors,
+          _Preference.totalDisplay,
+          label: strings.totalDisplay,
+          description: strings.includePreordersHelp,
+          options: {
+            _TotalMode.include: (
+              strings.withPreorders,
+              _totalFocus[_TotalMode.include]!,
+            ),
+            _TotalMode.exclude: (
+              strings.withoutPreorders,
+              _totalFocus[_TotalMode.exclude]!,
+            ),
+            _TotalMode.split: (
+              strings.splitByDate,
+              _totalFocus[_TotalMode.split]!,
+            ),
+          },
+          value: _totalMode,
+          commit: (mode) => widget.onCommit(_selection(mode)),
+          onCommitted: (mode) => _preferences = _selection(mode),
+        ),
+        if (split) ...[
+          const SizedBox(height: 8),
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              _preferences.includePreorders
+                  ? strings.preordersIncluded
+                  : strings.preordersExcluded,
+              style: HaloTypography.summaryNote(colors),
+            ),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            strings.splitRuleHelp,
+            style: HaloTypography.summaryNote(colors),
+          ),
+        ],
+      ],
+    );
+  }
+
   Widget _segment<T extends Object>(
     HaloColors colors,
     _Preference preference, {
@@ -431,10 +494,12 @@ class _SettingsPageState extends State<SettingsPage> {
     void select(T? choice) {
       if (choice == null || choice == value) return;
       _savePreference(preference, () async {
-        final deferred = preference == _Preference.language;
+        final deferred =
+            preference == _Preference.language ||
+            preference == _Preference.totalDisplay;
         if (deferred) {
           // RadioGroup requests focus on the arrow target after onChanged.
-          // Keep the committed language as the only Tab stop until saved.
+          // Keep the committed choice as the only Tab stop until saved.
           scheduleMicrotask(() {
             if (mounted && _saving) focusIfActive(value);
           });
@@ -482,7 +547,11 @@ class _SettingsPageState extends State<SettingsPage> {
                     borderRadius: radius,
                   ),
                   padding: const EdgeInsets.all(2),
-                  child: _choices(colors, options),
+                  child: _choices(
+                    colors,
+                    options,
+                    stacked: preference == _Preference.totalDisplay,
+                  ),
                 ),
               ),
             ),
@@ -494,8 +563,9 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Widget _choices<T extends Object>(
     HaloColors colors,
-    Map<T, (String, FocusNode)> options,
-  ) {
+    Map<T, (String, FocusNode)> options, {
+    required bool stacked,
+  }) {
     final fontSize = MediaQuery.sizeOf(context).width <= 365 ? 13.0 : 14.0;
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -517,8 +587,9 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
         ];
         // Stack rather than splitting words at large text scales.
-        if (constraints.maxWidth / choices.length <
-            MediaQuery.textScalerOf(context).scale(fontSize) * 4.5) {
+        if (stacked ||
+            constraints.maxWidth / choices.length <
+                MediaQuery.textScalerOf(context).scale(fontSize) * 4.5) {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: choices,
@@ -580,113 +651,6 @@ class _SettingsPageState extends State<SettingsPage> {
             fontWeight: selected
                 ? const FontWeight(680)
                 : const FontWeight(550),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSwitch(BuildContext context, HaloColors colors) {
-    final label = context.l10n.includePreorders;
-    final help = context.l10n.includePreordersHelp;
-    final onToggle = _saving ? null : _toggle;
-    final duration = MediaQuery.disableAnimationsOf(context)
-        ? Duration.zero
-        : const Duration(milliseconds: 180);
-    return Semantics(
-      container: true,
-      label: label,
-      hint: help,
-      toggled: _includePreorders,
-      enabled: !_saving,
-      onTap: onToggle,
-      child: FocusableActionDetector(
-        mouseCursor: _saving
-            ? SystemMouseCursors.basic
-            : SystemMouseCursors.click,
-        shortcuts: const <ShortcutActivator, Intent>{
-          SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
-          SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
-        },
-        actions: <Type, Action<Intent>>{
-          ActivateIntent: CallbackAction<ActivateIntent>(
-            onInvoke: (_) {
-              onToggle?.call();
-              return null;
-            },
-          ),
-        },
-        onShowFocusHighlight: (value) =>
-            setState(() => _showSwitchFocus = value),
-        child: ExcludeSemantics(
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onToggle,
-            child: Container(
-              constraints: const BoxConstraints(minHeight: 52),
-              foregroundDecoration: _showSwitchFocus
-                  ? BoxDecoration(
-                      borderRadius: BorderRadius.circular(13),
-                      border: Border.all(color: colors.focus, width: 3),
-                    )
-                  : null,
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Row(
-                children: <Widget>[
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(
-                          label,
-                          style: TextStyle(
-                            color: colors.ink,
-                            fontSize: 15,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const SizedBox(height: 5),
-                        Text(
-                          help,
-                          style: TextStyle(
-                            color: colors.muted,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w400,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  AnimatedContainer(
-                    duration: duration,
-                    width: 50,
-                    height: 28,
-                    padding: const EdgeInsets.all(4),
-                    decoration: BoxDecoration(
-                      color: _includePreorders ? colors.accent : colors.muted,
-                      borderRadius: BorderRadius.circular(30),
-                    ),
-                    child: AnimatedAlign(
-                      curve: Curves.easeOut,
-                      duration: duration,
-                      alignment: _includePreorders
-                          ? Alignment.centerRight
-                          : Alignment.centerLeft,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: _includePreorders
-                              ? colors.onAccent
-                              : colors.paper,
-                          shape: BoxShape.circle,
-                        ),
-                        child: const SizedBox.square(dimension: 20),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
           ),
         ),
       ),
