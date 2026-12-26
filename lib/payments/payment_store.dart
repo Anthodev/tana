@@ -19,9 +19,10 @@ class PaymentStore {
   static const String _occurrencesTable = 'recurring_occurrences';
   static const String _preferencesTable = 'ledger_preferences';
   static const String _appearanceTable = 'appearance_preferences';
+  static const String _addButtonTable = 'add_button_preferences';
   static const String _sourcesTable = 'expense_sources';
   static const String _sourceLogosTable = 'selected_source_logos';
-  static const int _schemaVersion = 9;
+  static const int _schemaVersion = 10;
   static const String _civilDatePattern =
       '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]';
   static const int _postingSeriesBatchSize = 128;
@@ -58,6 +59,7 @@ CREATE TABLE payments(
           await _createRecurringCharges(database);
           await _createLedgerPreferences(database);
           await _createAppearancePreferences(database);
+          await _createAddButtonPreferences(database);
           await _createExpenseSources(database);
           await _addSourceLogo(database);
           await _createSelectedSourceLogos(database);
@@ -79,6 +81,7 @@ CREATE TABLE payments(
           if (oldVersion < 7) await _createSelectedSourceLogos(database);
           if (oldVersion < 8) await _addSourceFavorite(database);
           if (oldVersion < 9) await _createRecurringHistory(database);
+          if (oldVersion < 10) await _createAddButtonPreferences(database);
         },
       ),
     );
@@ -151,6 +154,16 @@ CREATE TABLE ledger_preferences(
 CREATE TABLE appearance_preferences(
   id INTEGER PRIMARY KEY CHECK(id = 1),
   theme_mode TEXT NOT NULL CHECK(theme_mode IN ('system', 'light', 'dark'))
+)
+''');
+  }
+
+  // Theme writes replace their entire row. Keep this preference independent.
+  static Future<void> _createAddButtonPreferences(Database database) async {
+    await database.execute('''
+CREATE TABLE add_button_preferences(
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  on_left INTEGER NOT NULL CHECK(on_left IN (0, 1))
 )
 ''');
   }
@@ -625,6 +638,21 @@ END
     await _database.insert(_appearanceTable, <String, Object?>{
       'id': 1,
       'theme_mode': mode.name,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<bool> readAddOnLeft() async {
+    final rows = await _database.query(
+      _addButtonTable,
+      columns: const <String>['on_left'],
+    );
+    return rows.isNotEmpty && rows.single['on_left'] == 1;
+  }
+
+  Future<void> setAddOnLeft(bool onLeft) async {
+    await _database.insert(_addButtonTable, <String, Object?>{
+      'id': 1,
+      'on_left': onLeft ? 1 : 0,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 

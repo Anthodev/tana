@@ -1,7 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../halo/halo.dart';
+import '../halo/status_announcement.dart';
 import '../payments/dashboard_icons.dart';
+import '../payments/expense_icon.dart';
 import '../payments/expense_source.dart';
 import '../payments/payment_page_parts.dart';
 import '../payments/payment_store.dart';
@@ -56,7 +58,11 @@ Future<_SourceEditorOutcome?> _showSourceEditorDialog(
 }
 
 class SourcesPage extends StatefulWidget {
-  const SourcesPage({super.key, required this.store, this.dashboardIconsClient});
+  const SourcesPage({
+    super.key,
+    required this.store,
+    this.dashboardIconsClient,
+  });
 
   final PaymentStore store;
   final DashboardIconsClient? dashboardIconsClient;
@@ -75,6 +81,7 @@ class _SourcesPageState extends State<SourcesPage> {
   int? _failedDeleteId;
   int? _failedFavoriteId;
   String? _notice;
+  HaloStatusAnnouncement? _confirmation;
 
   bool get _isCurrent => mounted && ModalRoute.of(context)?.isCurrent == true;
   bool get _writing => _deleting || _settingFavorite;
@@ -106,19 +113,25 @@ class _SourcesPageState extends State<SourcesPage> {
     });
   }
 
-  void _reloadAfterChange(String notice) {
+  void _reloadAfterChange(String notice, {bool stale = false}) {
     setState(() {
       _deleting = false;
       _settingFavorite = false;
       _failedDeleteId = null;
       _failedFavoriteId = null;
-      _notice = notice;
+      _notice = stale ? notice : null;
+      _confirmation = stale
+          ? null
+          : HaloStatusAnnouncement(notice, key: UniqueKey());
       _sources = widget.store.listSources();
     });
     _focusControl(_createFocus);
   }
 
-  Future<void> _openEditor({ExpenseSource? source, FocusNode? editFocus}) async {
+  Future<void> _openEditor({
+    ExpenseSource? source,
+    FocusNode? editFocus,
+  }) async {
     if (!_canAct) return;
     final launcher = editFocus ?? _createFocus;
     launcher.requestFocus();
@@ -134,7 +147,7 @@ class _SourcesPageState extends State<SourcesPage> {
     if (outcome == null) {
       launcher.requestFocus();
     } else if (outcome.stale) {
-      _reloadAfterChange('Cette source n’est plus disponible.');
+      _reloadAfterChange('Cette source n’est plus disponible.', stale: true);
     } else {
       _reloadAfterChange(source == null ? 'Source créée.' : 'Logo mis à jour.');
     }
@@ -145,6 +158,7 @@ class _SourcesPageState extends State<SourcesPage> {
     _dialogOpen = true;
     final confirmed = await showDialog<bool>(
       context: context,
+      barrierColor: const Color(0x88080d24),
       requestFocus: true,
       builder: (context) {
         void respond(bool confirmed) {
@@ -154,15 +168,15 @@ class _SourcesPageState extends State<SourcesPage> {
               _deleting = true;
               _failedDeleteId = null;
               _notice = null;
+              _confirmation = null;
             });
           }
           Navigator.of(context).pop(confirmed);
         }
 
-        return AlertDialog(
-          scrollable: true,
-          title: const Text('Supprimer cette source ?'),
-          content: Column(
+        return PaymentDeleteDialog(
+          title: 'Supprimer cette source ?',
+          message: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -171,19 +185,7 @@ class _SourcesPageState extends State<SourcesPage> {
               const Text('Les fiches existantes seront conservées.'),
             ],
           ),
-          actions: [
-            TextButton(
-              autofocus: true,
-              style: _actionStyle(context),
-              onPressed: () => respond(false),
-              child: const Text('Annuler'),
-            ),
-            TextButton(
-              style: _actionStyle(context, destructive: true),
-              onPressed: () => respond(true),
-              child: const Text('Supprimer'),
-            ),
-          ],
+          onResponse: respond,
         );
       },
     );
@@ -218,6 +220,7 @@ class _SourcesPageState extends State<SourcesPage> {
       _settingFavorite = true;
       _failedFavoriteId = null;
       _notice = null;
+      _confirmation = null;
     });
 
     final bool updated;
@@ -242,6 +245,7 @@ class _SourcesPageState extends State<SourcesPage> {
           : isFavorite
           ? 'Source ajoutée aux favoris.'
           : 'Source retirée des favoris.',
+      stale: !updated,
     );
   }
 
@@ -260,7 +264,10 @@ class _SourcesPageState extends State<SourcesPage> {
             'Impossible de charger les sources.',
             error: true,
           ),
-          HaloTextButton(label: 'Réessayer', onPressed: _writing ? null : _retry),
+          HaloTextButton(
+            label: 'Réessayer',
+            onPressed: _writing ? null : _retry,
+          ),
         ],
       );
     }
@@ -306,7 +313,8 @@ class _SourcesPageState extends State<SourcesPage> {
       children: [
         if (favorites.isNotEmpty) ...[
           _SourcePanel(title: 'Favoris', children: favorites),
-          if (custom.isNotEmpty || builtIn.isNotEmpty) const SizedBox(height: 12),
+          if (custom.isNotEmpty || builtIn.isNotEmpty)
+            const SizedBox(height: 12),
         ],
         if (custom.isNotEmpty) ...[
           _SourcePanel(title: 'Mes sources', children: custom),
@@ -324,33 +332,33 @@ class _SourcesPageState extends State<SourcesPage> {
     onPopInvokedWithResult: (didPop, _) {
       if (!didPop) _back();
     },
-    child: HaloScaffold(
-      child: HaloContent(
-        scrollable: true,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            HaloPageHeader(onBack: _writing ? null : _back),
-            const SizedBox(height: 18),
-            const PaymentHeading(eyebrow: 'Préférences', title: 'Sources'),
-            const SizedBox(height: 18),
-            HaloPrimaryButton(
-              focusNode: _createFocus,
-              label: 'Créer une source',
-              onPressed: _writing ? null : _openEditor,
-            ),
-            if (_notice case final notice?) ...[
-              const SizedBox(height: 8),
-              _SourceMessage(notice),
-            ],
-            const SizedBox(height: 18),
-            FutureBuilder<List<ExpenseSource>>(
-              future: _sources,
-              builder: _buildCatalog,
-            ),
-          ],
+    child: Stack(children: [_buildPage(), ?_confirmation]),
+  );
+
+  Widget _buildPage() => PaymentPageLayout(
+    onBack: _writing ? null : _back,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const PaymentHeading(eyebrow: 'Préférences', title: 'Sources'),
+        const SizedBox(height: 18),
+        HaloPrimaryButton(
+          focusNode: _createFocus,
+          label: 'Créer une source',
+          expand: true,
+          icon: const Icon(Icons.add, size: 20),
+          onPressed: _writing ? null : _openEditor,
         ),
-      ),
+        if (_notice case final notice?) ...[
+          const SizedBox(height: 8),
+          _SourceMessage(notice),
+        ],
+        const SizedBox(height: 18),
+        FutureBuilder<List<ExpenseSource>>(
+          future: _sources,
+          builder: _buildCatalog,
+        ),
+      ],
     ),
   );
 }
@@ -394,7 +402,7 @@ class _SourceRowState extends State<_SourceRow> {
   Widget build(BuildContext context) {
     final colors = HaloColors.of(context);
     final source = widget.source;
-    final logo = SourceLogoImage.resolve(store: widget.store, id: source.logoId);
+    final logo = SourceTile.forSource(store: widget.store, source: source);
     final favoriteLabel = source.isFavorite
         ? 'Retirer ${source.name} des favoris'
         : 'Ajouter ${source.name} aux favoris';
@@ -406,14 +414,56 @@ class _SourceRowState extends State<_SourceRow> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        const SizedBox(height: 12),
         Row(
           children: [
-            if (logo != null) ...[
-              logo,
-              const SizedBox(width: 8),
-            ],
-            Expanded(child: Text(source.name)),
-            const SizedBox(width: 8),
+            logo,
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    source.name,
+                    style: TextStyle(
+                      color: colors.ink,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  if (!source.isBuiltIn)
+                    Wrap(
+                      spacing: 14,
+                      children: [
+                        TextButton(
+                          focusNode: _editFocus,
+                          style: _actionStyle(context),
+                          onPressed: onEdit == null
+                              ? null
+                              : () => onEdit(_editFocus),
+                          child: Semantics(
+                            label:
+                                'Modifier le logo de la source ${source.name}',
+                            excludeSemantics: true,
+                            child: const Text('Modifier le logo'),
+                          ),
+                        ),
+                        TextButton(
+                          focusNode: widget.deleteFocus,
+                          style: _actionStyle(context, destructive: true),
+                          onPressed: widget.onDelete,
+                          child: Semantics(
+                            label: 'Supprimer la source ${source.name}',
+                            excludeSemantics: true,
+                            child: const Text('Supprimer'),
+                          ),
+                        ),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 10),
             MergeSemantics(
               child: Semantics(
                 toggled: source.isFavorite,
@@ -424,19 +474,20 @@ class _SourceRowState extends State<_SourceRow> {
                   child: TextButton(
                     focusNode: _favoriteFocus,
                     onPressed: toggleFavorite,
-                    style: paymentControlStyle(
-                      context,
-                      padding: EdgeInsets.zero,
-                      minHeight: 44,
-                    ).copyWith(
-                      foregroundColor: WidgetStatePropertyAll(
-                        toggleFavorite == null
-                            ? colors.soft
-                            : source.isFavorite
-                            ? colors.dateInk
-                            : colors.ink,
-                      ),
-                    ),
+                    style:
+                        paymentControlStyle(
+                          context,
+                          padding: EdgeInsets.zero,
+                          minHeight: 44,
+                        ).copyWith(
+                          foregroundColor: WidgetStatePropertyAll(
+                            toggleFavorite == null
+                                ? colors.soft
+                                : source.isFavorite
+                                ? colors.accent
+                                : colors.ink,
+                          ),
+                        ),
                     child: Icon(
                       source.isFavorite ? Icons.star : Icons.star_border,
                     ),
@@ -446,31 +497,7 @@ class _SourceRowState extends State<_SourceRow> {
             ),
           ],
         ),
-        if (!source.isBuiltIn)
-          Wrap(
-            children: [
-              TextButton(
-                focusNode: _editFocus,
-                style: _actionStyle(context),
-                onPressed: onEdit == null ? null : () => onEdit(_editFocus),
-                child: Semantics(
-                  label: 'Modifier le logo de la source ${source.name}',
-                  excludeSemantics: true,
-                  child: const Text('Modifier le logo'),
-                ),
-              ),
-              TextButton(
-                focusNode: widget.deleteFocus,
-                style: _actionStyle(context, destructive: true),
-                onPressed: widget.onDelete,
-                child: Semantics(
-                  label: 'Supprimer la source ${source.name}',
-                  excludeSemantics: true,
-                  child: const Text('Supprimer'),
-                ),
-              ),
-            ],
-          ),
+
         if (widget.favoriteFailed)
           const _SourceMessage(
             'Impossible de modifier les favoris.',
@@ -481,8 +508,8 @@ class _SourceRowState extends State<_SourceRow> {
             'Impossible de supprimer la source.',
             error: true,
           ),
-        const SizedBox(height: 4),
-        Divider(height: 1, color: colors.inputRim),
+        const SizedBox(height: 12),
+        Divider(height: 1, color: colors.line),
       ],
     );
   }
@@ -515,6 +542,7 @@ class _SourceEditorDialogState extends State<_SourceEditorDialog> {
     final id? => SourceLogoSelection(id, null),
     null => null,
   };
+  bool _logoUnavailable = false;
   bool _pickerOpen = false;
   TextEditingValue? _pendingName;
   bool _failed = false;
@@ -555,7 +583,10 @@ class _SourceEditorDialogState extends State<_SourceEditorDialog> {
     if (!mounted) return;
     setState(() {
       _pickerOpen = false;
-      if (selected != null && _isCurrent) _logo = selected;
+      if (selected != null && _isCurrent) {
+        _logo = selected;
+        _logoUnavailable = false;
+      }
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_busy || !_isCurrent) return;
@@ -568,7 +599,10 @@ class _SourceEditorDialogState extends State<_SourceEditorDialog> {
   void _removeLogo() {
     if (_busy || !_isCurrent) return;
     _logoFocus.requestFocus();
-    setState(() => _logo = null);
+    setState(() {
+      _logo = null;
+      _logoUnavailable = false;
+    });
   }
 
   Future<void> _submit() async {
@@ -639,19 +673,42 @@ class _SourceEditorDialogState extends State<_SourceEditorDialog> {
   Widget _buildDialog(BuildContext context) {
     final source = widget.source;
     final draft = _logo;
-    final logo = SourceLogoImage.resolve(
+    final unknown =
+        draft != null &&
+        SourceLogo.fromId(draft.id) == null &&
+        !DashboardIcon.isStoredId(draft.id);
+    final logo = SourceTile(
       store: widget.store,
-      id: draft?.id,
+      logoId: draft?.id,
       bytes: draft?.bytes,
+      onUnavailable: _logoUnavailable
+          ? null
+          : () {
+              if (mounted && identical(draft, _logo)) {
+                setState(() => _logoUnavailable = true);
+              }
+            },
     );
     final visibleHeight =
         MediaQuery.sizeOf(context).height -
         MediaQuery.viewInsetsOf(context).vertical;
     final compact = visibleHeight < 360;
+    // Leave room for the name and its validation message above the IME.
+    ButtonStyle actionStyle({bool destructive = false}) {
+      final style = paymentActionStyle(context, destructive: destructive);
+      if (!compact) return style;
+      return style.copyWith(
+        minimumSize: const WidgetStatePropertyAll(Size(44, 44)),
+        padding: const WidgetStatePropertyAll(
+          EdgeInsets.symmetric(horizontal: 8),
+        ),
+      );
+    }
+
     return AlertDialog(
       scrollable: true,
       insetPadding: compact
-          ? const EdgeInsets.symmetric(horizontal: 24, vertical: 4)
+          ? const EdgeInsets.symmetric(horizontal: 16, vertical: 4)
           : null,
       titlePadding: compact ? const EdgeInsets.fromLTRB(20, 8, 20, 0) : null,
       contentPadding: compact ? const EdgeInsets.fromLTRB(20, 4, 20, 0) : null,
@@ -682,26 +739,35 @@ class _SourceEditorDialogState extends State<_SourceEditorDialog> {
             )
           else
             Text(source.name),
-          const SizedBox(height: 8),
-          Wrap(
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              ?logo,
-              TextButton(
-                autofocus: source != null,
-                focusNode: _logoFocus,
-                style: _actionStyle(context),
-                onPressed: _busy ? null : _pickLogo,
-                child: Text(draft == null ? 'Choisir un logo' : 'Changer le logo'),
-              ),
-              if (draft != null)
-                TextButton(
-                  style: _actionStyle(context),
-                  onPressed: _busy ? null : _removeLogo,
-                  child: const Text('Retirer le logo'),
+          const SizedBox(height: 14),
+          if (unknown || _logoUnavailable)
+            const _SourceMessage(
+              'Logo indisponible. Choisissez un autre logo ou retirez-le.',
+              error: true,
+            ),
+          TextButton(
+            autofocus: source != null,
+            focusNode: _logoFocus,
+            style: paymentActionStyle(context),
+            onPressed: _busy ? null : _pickLogo,
+            child: Row(
+              children: [
+                logo,
+                const SizedBox(width: 9),
+                Flexible(
+                  child: Text(
+                    draft == null ? 'Choisir un logo' : 'Changer le logo',
+                  ),
                 ),
-            ],
+              ],
+            ),
           ),
+          if (draft != null)
+            TextButton(
+              style: _actionStyle(context, destructive: true),
+              onPressed: _busy ? null : _removeLogo,
+              child: const Text('Retirer le logo'),
+            ),
           if (_failed) ...[
             const SizedBox(height: 8),
             _SourceMessage(
@@ -715,14 +781,24 @@ class _SourceEditorDialogState extends State<_SourceEditorDialog> {
       ),
       actions: [
         TextButton(
-          style: _actionStyle(context),
+          style: actionStyle(destructive: true),
           onPressed: _busy ? null : _cancel,
           child: const Text('Annuler'),
         ),
-        TextButton(
-          style: _actionStyle(context),
-          onPressed: _canSubmit ? _submit : null,
-          child: Text(source == null ? 'Créer' : 'Enregistrer'),
+        Opacity(
+          opacity: _canSubmit ? 1 : .46,
+          child: TextButton(
+            style: actionStyle().copyWith(
+              backgroundColor: WidgetStatePropertyAll(
+                HaloColors.of(context).accent,
+              ),
+              foregroundColor: WidgetStatePropertyAll(
+                HaloColors.of(context).onAccent,
+              ),
+            ),
+            onPressed: _canSubmit ? _submit : null,
+            child: Text(source == null ? 'Créer' : 'Enregistrer'),
+          ),
         ),
       ],
     );
@@ -736,22 +812,19 @@ class _SourcePanel extends StatelessWidget {
   final List<Widget> children;
 
   @override
-  Widget build(BuildContext context) => HaloPanel(
-    padding: const EdgeInsets.all(16),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Semantics(
-          header: true,
-          child: Text(
-            title,
-            style: HaloTypography.fieldLabel(HaloColors.of(context)),
-          ),
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Semantics(
+        header: true,
+        child: Text(
+          title,
+          style: HaloTypography.sectionTitle(HaloColors.of(context)),
         ),
-        const SizedBox(height: 8),
-        ...children,
-      ],
-    ),
+      ),
+      const SizedBox(height: 8),
+      ...children,
+    ],
   );
 }
 
@@ -768,9 +841,8 @@ class _SourceMessage extends StatelessWidget {
       liveRegion: true,
       child: Text(
         message,
-        style: HaloTypography.summaryNote(colors).copyWith(
-          color: error ? colors.error : null,
-        ),
+        style: HaloTypography.summaryNote(colors)
+            .copyWith(color: error ? colors.error : null),
       ),
     );
   }
@@ -780,7 +852,7 @@ ButtonStyle _actionStyle(BuildContext context, {bool destructive = false}) {
   final colors = HaloColors.of(context);
   return paymentControlStyle(
     context,
-    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+    padding: const EdgeInsets.symmetric(vertical: 8),
     minHeight: 44,
   ).copyWith(
     foregroundColor: WidgetStateProperty.resolveWith(

@@ -1,24 +1,33 @@
 import 'dart:async';
-import 'dart:ui' show ImageFilter;
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:intl/intl.dart' show DateFormat;
 import 'package:material_ui/material_ui.dart';
 
 import '../halo/halo.dart';
+import 'expense_icon.dart';
 import 'payment.dart';
 import 'payment_format.dart';
 import 'payment_page_parts.dart';
 import 'payment_store.dart';
 import 'recurrence.dart';
+import 'shelf_figures.dart';
+
+part 'shelf_art.dart';
+part 'shelf_calendar.dart';
+part 'shelf_entries.dart';
+
+const _fabFadeHeight = 80.0;
 
 /// Opens the durable payment store owned by the Home screen.
 typedef PaymentStoreOpener = Future<PaymentStore> Function();
 
-/// Halo Home for the saved month.
+/// Shelf Home for the saved month.
 ///
 /// The page owns the store connection (opened once per app instance) and the
 /// month lifecycle: local month on start, Android resume and the next local
-/// month boundary.
+/// day boundary.
 class PaymentsHomePage extends StatefulWidget {
   const PaymentsHomePage({
     super.key,
@@ -70,10 +79,19 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
   bool _readingFailed = false;
   bool _loading = true;
   bool _isAdding = false;
+  bool _expanded = false;
+  bool _addOnLeft = false;
+  bool _sideReadFailed = false;
+  int _catalogRevision = 0;
+  int _turn = 0;
+  int? _placedDay;
+  FocusNode? _homeOpener;
+  _RowReturn? _rowReturn;
+  bool _dayOpen = false;
+  bool get _busy => _isAdding || _settingsOpen || _detailOpen || _dayOpen;
   bool _detailOpen = false;
   bool _settingsOpen = false;
   bool _restoreSettingsFocus = false;
-  bool _revealTitleAfterRecurringDetail = false;
   bool _focusRestoreScheduled = false;
   bool _includePreorders = true;
   bool _openInFlight = false;
@@ -124,23 +142,40 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
   void _scheduleFocusRestore() {
     if (_focusRestoreScheduled) return;
     _focusRestoreScheduled = true;
+    // A delegate may finish without pushing a route or changing the ledger.
+    // In that case there is no route transition to schedule the next frame.
+    WidgetsBinding.instance.ensureVisualUpdate();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _focusRestoreScheduled = false;
       if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
-      final focus = _restoreSettingsFocus ? _settingsFocus : _titleFocus;
-      _restoreSettingsFocus = false;
-      focus.requestFocus();
-      if (_revealTitleAfterRecurringDetail) {
-        _revealTitleAfterRecurringDetail = false;
-        final titleContext = focus == _titleFocus ? _titleFocus.context : null;
-        if (titleContext != null) {
-          unawaited(
-            Scrollable.ensureVisible(
-              titleContext,
-              alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
-            ),
-          );
-        }
+      if (_restoreSettingsFocus) {
+        _restoreSettingsFocus = false;
+        _homeOpener = null;
+        _rowReturn = null;
+        _settingsFocus.requestFocus();
+        return;
+      }
+      if (_rowReturn != null && _loading) return;
+      final opener = _homeOpener;
+      final row = _rowReturn;
+      _homeOpener = null;
+      _rowReturn = null;
+      final anchor = row?.anchor.currentContext;
+      if (row != null && anchor != null) {
+        final position = Scrollable.of(anchor).position;
+        position.jumpTo(
+          row.offset.clamp(position.minScrollExtent, position.maxScrollExtent),
+        );
+        Focus.of(anchor).requestFocus();
+        return;
+      }
+      if (opener?.context?.mounted == true) {
+        opener!.requestFocus();
+        return;
+      }
+      _titleFocus.requestFocus();
+      if (opener != null) {
+        _titleFocus.context?.findRenderObject()?.showOnScreen();
       }
     });
   }
@@ -167,7 +202,7 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _foreground = true;
-      _scheduleMonthBoundary();
+      _scheduleDayBoundary();
       _readMonth();
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
@@ -198,9 +233,12 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
         if (!mounted) return;
         final themeMode = await opened.readThemeMode();
         if (!mounted) return;
+        final onLeft = await opened.readAddOnLeft();
+        if (!mounted) return;
         widget.onThemeLoaded(themeMode);
         setState(() {
           _store = opened;
+          _addOnLeft = onLeft;
           _includePreorders = include;
           _opening = false;
           _openingFailed = false;
@@ -210,7 +248,7 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
           await opened.close();
         }
       }
-      _scheduleMonthBoundary();
+      _scheduleDayBoundary();
       await _readMonth();
     } catch (_) {
       if (!mounted) {
@@ -245,6 +283,8 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
     final future = store.readMonth(month);
     _activeRead = future;
     setState(() {
+      _turn = monthChanged && _month != null ? month.compareTo(_month!) : 0;
+      _placedDay = null;
       _month = month;
       _selectedMonth = selected;
       if (monthChanged || _monthExpenses == null || recovering || invalidate) {
@@ -276,6 +316,7 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
   void _resetToCurrentMonth() {
     if (_selectedMonth == null) return;
     _selectedMonth = null;
+    _expanded = false;
     _readMonth();
     // The reset action disappears with the pin; keyboard focus must not be
     // lost with it.
@@ -307,16 +348,19 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
         _readingFailed = true;
       });
     }
+    // Back can precede the post-write read; only the latest read can restore
+    // the row or establish that it has disappeared.
+    if (!_detailOpen && _rowReturn != null) _scheduleFocusRestore();
   }
 
-  void _scheduleMonthBoundary() {
+  void _scheduleDayBoundary() {
     if (!_foreground || !mounted) {
       return;
     }
     _boundaryTimer?.cancel();
     final now = widget.now();
-    final nextMonth = DateTime(now.year, now.month + 1);
-    var delay = nextMonth.difference(now);
+    final nextDay = DateTime(now.year, now.month, now.day + 1);
+    var delay = nextDay.difference(now);
     if (delay <= Duration.zero) {
       delay = const Duration(milliseconds: 1);
     }
@@ -325,7 +369,7 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
         return;
       }
       _readMonth();
-      _scheduleMonthBoundary();
+      _scheduleDayBoundary();
     });
   }
 
@@ -345,7 +389,7 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
 
   Future<void> _handleAdd() async {
     final store = _store;
-    if (store == null || _isAdding) {
+    if (store == null || _busy || ModalRoute.of(context)?.isCurrent != true) {
       return;
     }
     _savedTimer?.cancel();
@@ -360,7 +404,23 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
       }
       if (saved == true) {
         _showSaved();
+        final before = _monthExpenses;
+        final month = _month;
         await _readMonth();
+        final after = _monthExpenses;
+        if (mounted && month == _month && before != null && after != null) {
+          // The add route returns only a success flag, not a row ID.
+          final existing = {
+            for (final e in [...before.expenses, ...before.preorders])
+              (e.runtimeType, e.id),
+          };
+          for (final e in [...after.expenses, ...after.preorders]) {
+            if (!existing.contains((e.runtimeType, e.id))) {
+              setState(() => _placedDay = e.date.day);
+              break;
+            }
+          }
+        }
       }
     } finally {
       if (mounted) {
@@ -369,34 +429,100 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
     }
   }
 
-  Future<void> _handleOpenExpense(LedgerExpense expense) async {
+  Future<void> _openDay(List<LedgerExpense> entries, FocusNode opener) async {
     final store = _store;
-    if (store == null || _detailOpen) {
+    if (store == null || _busy || ModalRoute.of(context)?.isCurrent != true) {
       return;
     }
-    if (expense is RecurringOccurrence &&
-        ModalRoute.of(context)?.isCurrent != true) {
+    _homeOpener = opener;
+    if (entries.length == 1) {
+      await _handleOpenExpense(entries.single);
+    } else {
+      _dayOpen = true;
+      try {
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute(
+            builder: (dayContext) => _DayPage(
+              entries: entries,
+              store: store,
+              onOpen: (expense, row) =>
+                  _handleOpenExpense(expense, row: row, dayContext: dayContext),
+            ),
+          ),
+        );
+      } finally {
+        _dayOpen = false;
+      }
+    }
+    if (mounted && _homeOpener != null) _scheduleFocusRestore();
+  }
+
+  Future<void> _handleOpenExpense(
+    LedgerExpense expense, {
+    FocusNode? row,
+    BuildContext? dayContext,
+  }) async {
+    final store = _store;
+    if (store == null ||
+        _detailOpen ||
+        _settingsOpen ||
+        _isAdding ||
+        _dayOpen != (dayContext != null) ||
+        ModalRoute.of(dayContext ?? context)?.isCurrent != true) {
       return;
     }
     _detailOpen = true;
-    if (expense is RecurringOccurrence) _revealTitleAfterRecurringDetail = true;
+    final fromList = dayContext == null && row != null;
+    if (fromList) _homeOpener = row;
+    final offset = fromList
+        ? Scrollable.of(row.context!).position.pixels
+        : null;
+    var changed = false;
     try {
-      await widget.onOpenExpense(
-        store,
-        expense,
-        () => _readMonth(invalidate: true),
-      );
+      await widget.onOpenExpense(store, expense, () {
+        changed = true;
+        if (offset != null) {
+          _rowReturn = (
+            key: _entryKey(expense),
+            anchor: GlobalKey(),
+            offset: offset,
+          );
+        }
+        return _readMonth(invalidate: true);
+      });
+      // The day route is a snapshot. A write may remove or move its entries.
+      if (changed &&
+          dayContext != null &&
+          dayContext.mounted &&
+          ModalRoute.of(dayContext)?.isCurrent == true) {
+        Navigator.of(dayContext).pop();
+      }
     } finally {
       _detailOpen = false;
-      if (mounted && _revealTitleAfterRecurringDetail) _scheduleFocusRestore();
+      if (mounted && fromList && _homeOpener != null) _scheduleFocusRestore();
+      if (!changed && dayContext != null && row?.context?.mounted == true) {
+        row!.requestFocus();
+      }
+    }
+  }
+
+  Future<void> _refreshSide() async {
+    try {
+      final left = await _store!.readAddOnLeft();
+      if (mounted) {
+        setState(() {
+          _addOnLeft = left;
+          _sideReadFailed = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _sideReadFailed = true);
     }
   }
 
   Future<void> _handleOpenSettings() async {
     final store = _store;
-    if (store == null ||
-        _settingsOpen ||
-        ModalRoute.of(context)?.isCurrent != true) {
+    if (store == null || _busy || ModalRoute.of(context)?.isCurrent != true) {
       return;
     }
     _settingsOpen = true;
@@ -407,6 +533,10 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
         if (mounted) setState(() => _includePreorders = include);
       });
     } finally {
+      if (mounted) {
+        setState(() => _catalogRevision++);
+        await _refreshSide();
+      }
       _settingsOpen = false;
       if (mounted && _restoreSettingsFocus) _scheduleFocusRestore();
     }
@@ -414,8 +544,12 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
 
   void _showSaved() {
     _savedTimer?.cancel();
-    setState(() => _saved = true);
-    _savedTimer = Timer(const Duration(seconds: 4), () {
+    setState(() {
+      _saved = true;
+      // The subscription wizard can create a source with its own logo.
+      _catalogRevision++;
+    });
+    _savedTimer = Timer(const Duration(milliseconds: 2900), () {
       if (mounted) setState(() => _saved = false);
     });
   }
@@ -424,202 +558,218 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
   Widget build(BuildContext context) {
     final colors = HaloColors.of(context);
     final now = widget.now();
-    final month = _selectedMonth ?? _month ?? _monthOf(now);
-    final pinned = _selectedMonth != null;
-    // The clock, not the pin, decides whether the shown month is the calendar
-    // month: a pinned future month still becomes current on rollover.
-    final currentMonth = _isSameMonth(month, _monthOf(now));
-    final data = _monthExpenses;
-    final hasFailed = _openingFailed || _readingFailed;
+    final month = _displayedMonth();
+    final current = _isSameMonth(month, now);
+    final failed = _openingFailed || _readingFailed;
+    final data = failed || _loading ? null : _monthExpenses;
+    final store = _store;
+    final gutter = _gutter(context);
     return HaloScaffold(
-      child: HaloContent(
-        scrollable: true,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            _HomeHeader(
-              colors: colors,
-              settingsFocus: _settingsFocus,
-              onSettings: _store == null ? null : _handleOpenSettings,
-            ),
-            if (_saved)
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Semantics(
-                  liveRegion: true,
-                  child: Text(
-                    'Fiche enregistrée.',
-                    style: HaloTypography.summaryNote(colors),
-                  ),
-                ),
-              ),
-            HaloSeigaiha(
-              child: Padding(
-                padding: const EdgeInsets.only(top: 10, bottom: 4),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: <Widget>[
-                        Expanded(
-                          child: Focus(
-                            key: const ValueKey('home-month-title-focus'),
-                            focusNode: _titleFocus,
-                            child: Semantics(
-                              header: true,
-                              headingLevel: 1,
-                              liveRegion: true,
-                              label: formatPaymentMonth(month),
-                              excludeSemantics: true,
-                              child: Align(
-                                alignment: Alignment.centerLeft,
-                                child: DecoratedBox(
-                                  key: const ValueKey('home-month-title-cue'),
-                                  decoration: currentMonth
-                                      ? BoxDecoration(
-                                          color: colors.isDark
-                                              ? colors.dateFace
-                                              : colors.haloBottom,
-                                          borderRadius: BorderRadius.circular(
-                                            7,
-                                          ),
-                                        )
-                                      : const BoxDecoration(),
-                                  child: Padding(
-                                    padding: currentMonth
-                                        ? const EdgeInsets.symmetric(
-                                            horizontal: 7,
-                                            vertical: 2,
-                                          )
-                                        : EdgeInsets.zero,
-                                    child: Text(
-                                      formatPaymentMonth(month),
-                                      style: HaloTypography.monthTitle(
-                                        context,
-                                        colors,
-                                      ).copyWith(
-                                        color: currentMonth
-                                            ? Colors.white
-                                            : colors.soft,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                        if (pinned) ...<Widget>[
-                          _MonthIconButton(
-                            label: 'Mois en cours',
-                            icon: Icons.today_rounded,
-                            onPressed: _resetToCurrentMonth,
-                          ),
-                          const SizedBox(width: 2),
-                        ],
-                        const SizedBox(width: 4),
-                        _MonthIconButton(
-                          label: 'Mois précédent',
-                          icon: Icons.chevron_left_rounded,
-                          focusNode: _previousMonthFocus,
-                          onPressed: _canStepMonth(-1)
+      child: ColoredBox(
+        color: colors.paper,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            SingleChildScrollView(
+              padding: const EdgeInsets.only(bottom: 96),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: const Alignment(-.27, -1),
+                        end: const Alignment(.27, 1),
+                        colors: [colors.sky, colors.wall],
+                        stops: const [0, .8],
+                      ),
+                      borderRadius: const BorderRadius.vertical(
+                        bottom: Radius.circular(28),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _Header(
+                          month: month,
+                          titleFocus: _titleFocus,
+                          settingsFocus: _settingsFocus,
+                          previousFocus: _previousMonthFocus,
+                          nextFocus: _nextMonthFocus,
+                          onSettings: store == null
+                              ? null
+                              : _handleOpenSettings,
+                          onReset: _selectedMonth == null
+                              ? null
+                              : _resetToCurrentMonth,
+                          onPrevious: _canStepMonth(-1)
                               ? () => _stepMonth(-1)
                               : null,
+                          onNext: _canStepMonth(1) ? () => _stepMonth(1) : null,
                         ),
-                        const SizedBox(width: 2),
-                        _MonthIconButton(
-                          label: 'Mois suivant',
-                          icon: Icons.chevron_right_rounded,
-                          focusNode: _nextMonthFocus,
-                          onPressed: _canStepMonth(1)
-                              ? () => _stepMonth(1)
-                              : null,
+                        Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal:
+                                ((MediaQuery.sizeOf(context).width - 308) / 2)
+                                    .clamp(0, 16),
+                          ),
+                          child: _Calendar(
+                            month: month,
+                            today: current ? now.day : null,
+                            data: data,
+                            include: _includePreorders,
+                            expanded: _expanded,
+                            turn: _turn,
+                            placed: _placedDay,
+                            onStep: _stepMonth,
+                            onOpen: _openDay,
+                            onFold: () => setState(() {
+                              _turn = 0;
+                              _placedDay = null;
+                              _expanded = !_expanded;
+                            }),
+                          ),
+                        ),
+                        _Summary(
+                          data: data,
+                          current: current,
+                          include: _includePreorders,
+                          retry: failed ? _retry : null,
                         ),
                       ],
                     ),
-                    const SizedBox(height: 15),
-                    if (hasFailed)
-                      _ErrorPanel(onRetry: _retry)
-                    else ...<Widget>[
-                      HaloEyebrow(
-                        text: currentMonth
-                            ? 'Total du mois en cours'
-                            : 'Total du mois',
-                      ),
-                      const SizedBox(height: 2),
-                      if (data == null && _loading)
-                        Text(
-                          'Chargement…',
-                          style: HaloTypography.summaryNote(colors),
-                        )
-                      else
-                        Text(
-                          formatPaymentAmount(
-                            data?.totalCents(
-                                  includePreorders: _includePreorders,
-                                ) ??
-                                BigInt.zero,
+                  ),
+                  if (_sideReadFailed)
+                    Padding(
+                      padding: EdgeInsets.symmetric(horizontal: gutter),
+                      child: Column(
+                        children: [
+                          const Text(
+                            "Impossible de lire la position du bouton d’ajout.",
                           ),
-                          style: HaloTypography.monthTotal(context, colors),
+                          HaloTextButton(
+                            label: 'Réessayer',
+                            onPressed: _refreshSide,
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (store != null)
+                    ExpenseIconScope(
+                      key: ValueKey(_catalogRevision),
+                      store: store,
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(horizontal: gutter),
+                        child: Column(
+                          children: [
+                            if (data != null) ...[
+                              _Entries(
+                                store: store,
+                                section: 'À recevoir',
+                                entries: data.preorders,
+                                rowReturn: _rowReturn,
+                                onOpen: (expense, row) =>
+                                    _handleOpenExpense(expense, row: row),
+                              ),
+                              _Entries(
+                                store: store,
+                                section: 'Dépenses',
+                                entries: data.expenses,
+                                rowReturn: _rowReturn,
+                                onOpen: (expense, row) =>
+                                    _handleOpenExpense(expense, row: row),
+                              ),
+                            ],
+                          ],
                         ),
-                      if (_store != null) ...<Widget>[
-                        const SizedBox(height: 6),
-                        Text(
-                          _includePreorders
-                              ? 'Précommandes du mois incluses.'
-                              : 'Précommandes du mois exclues.',
-                          style: HaloTypography.summaryNote(colors),
-                        ),
-                        const SizedBox(height: 14),
-                      ],
-                      if (_store != null && data != null)
-                        _AddButton(
-                          colors: colors,
-                          onPressed: _isAdding ? null : _handleAdd,
-                        ),
-                    ],
-                  ],
-                ),
+                      ),
+                    ),
+                ],
               ),
             ),
-            if (!hasFailed && data != null) ...<Widget>[
-              const SizedBox(height: 24),
-              _SectionHeader(
-                title: 'À recevoir',
-                count: data.preorders.length,
-                colors: colors,
-              ),
-              if (data.preorders.isEmpty)
-                HaloPanel(
-                  padding: const EdgeInsets.all(16),
-                  child: Text(
-                    'Aucune précommande ce mois-ci.',
-                    style: HaloTypography.summaryNote(colors),
+            if (data != null) ...[
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: _fabFadeHeight,
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          colors.paper.withValues(alpha: 0),
+                          colors.paper,
+                        ],
+                        stops: const [0, .65],
+                      ),
+                    ),
                   ),
-                )
-              else
-                for (var index = 0; index < data.preorders.length; index++) ...[
-                  if (index != 0) const SizedBox(height: 6),
-                  _PreorderCard(
-                    key: ValueKey('preorder:${data.preorders[index].id}'),
-                    payment: data.preorders[index],
-                    colors: colors,
-                    onTap: _handleOpenExpense,
-                  ),
-                ],
-              const SizedBox(height: 24),
-              _SectionHeader(
-                title: 'Dépenses',
-                count: data.expenses.length,
-                colors: colors,
+                ),
               ),
-              _ExpensePanel(
-                expenses: data.expenses,
-                colors: colors,
-                onOpenExpense: _handleOpenExpense,
+              Positioned(
+                bottom: 20,
+                left: _addOnLeft ? 20 : null,
+                right: _addOnLeft ? null : 20,
+                width: 56,
+                height: 56,
+                child: _ShelfAction(
+                  label: 'Ajouter une dépense',
+                  circular: true,
+                  onTap: _isAdding ? null : (_) => _handleAdd(),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: colors.lacquer,
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Color(0x29112940),
+                          blurRadius: 12,
+                          offset: Offset(0, 4),
+                        ),
+                      ],
+                    ),
+                    child: Icon(
+                      Icons.add_rounded,
+                      size: 32,
+                      color: colors.gleam,
+                    ),
+                  ),
+                ),
               ),
             ],
+            if (_saved)
+              Positioned(
+                bottom: 18,
+                left: _addOnLeft ? 88 : 20,
+                right: _addOnLeft ? 20 : 88,
+                child: IgnorePointer(
+                  child: Align(
+                    alignment: _addOnLeft
+                        ? Alignment.centerRight
+                        : Alignment.centerLeft,
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colors.ink,
+                          borderRadius: BorderRadius.circular(22),
+                        ),
+                        child: Text(
+                          'Fiche enregistrée.',
+                          style: TextStyle(color: colors.paper, fontSize: 14),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
           ],
         ),
       ),
@@ -627,7 +777,6 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
   }
 
   static DateTime _monthOf(DateTime date) => DateTime(date.year, date.month);
-
   static bool _isSameMonth(DateTime a, DateTime b) {
     return a.year == b.year && a.month == b.month;
   }
@@ -639,650 +788,304 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
   }
 }
 
-class _HomeHeader extends StatelessWidget {
-  const _HomeHeader({
-    required this.colors,
+double _gutter(BuildContext context) =>
+    MediaQuery.sizeOf(context).width <= 365 ? 16 : 20;
+
+class _Header extends StatelessWidget {
+  const _Header({
+    required this.month,
+    required this.titleFocus,
+    required this.previousFocus,
+    required this.nextFocus,
     required this.settingsFocus,
     required this.onSettings,
+    required this.onReset,
+    required this.onPrevious,
+    required this.onNext,
   });
-
-  final HaloColors colors;
-  final FocusNode settingsFocus;
-  final VoidCallback? onSettings;
-
-  @override
-  Widget build(BuildContext context) {
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    return Padding(
-      padding: const EdgeInsets.only(top: 14, bottom: 6),
-      child: Row(
-        children: <Widget>[
-          Text(
-            '棚',
-            style: TextStyle(
-              fontSize: 25,
-              fontWeight: FontWeight.w600,
-              height: 1,
-              color: colors.seal,
-            ),
-          ),
-          const SizedBox(width: 8),
-          Text('tana', style: HaloTypography.wordmark(colors)),
-          const Spacer(),
-          Flexible(
-            flex: 3,
-            child: Align(
-              alignment: Alignment.centerRight,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(100),
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-                  child: TextButton(
-                    focusNode: settingsFocus,
-                    onPressed: onSettings,
-                    style: ButtonStyle(
-                      minimumSize: const WidgetStatePropertyAll(Size(44, 44)),
-                      padding: const WidgetStatePropertyAll(
-                        EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                      ),
-                      shape: const WidgetStatePropertyAll(StadiumBorder()),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      visualDensity: VisualDensity.standard,
-                      foregroundColor: WidgetStateProperty.resolveWith(
-                        (states) => states.contains(WidgetState.disabled)
-                            ? colors.soft
-                            : colors.ink,
-                      ),
-                      backgroundColor: WidgetStateProperty.resolveWith((
-                        states,
-                      ) {
-                        if (states.contains(WidgetState.pressed)) {
-                          return Color.lerp(
-                            colors.control,
-                            colors.controlRim,
-                            0.3,
-                          );
-                        }
-                        if (states.contains(WidgetState.hovered)) {
-                          return Color.lerp(
-                            colors.control,
-                            colors.controlRim,
-                            0.15,
-                          );
-                        }
-                        return colors.control;
-                      }),
-                      overlayColor: const WidgetStatePropertyAll(
-                        Colors.transparent,
-                      ),
-                      side: WidgetStateProperty.resolveWith(
-                        (states) => states.contains(WidgetState.focused)
-                            ? BorderSide(color: colors.focus, width: 3)
-                            : BorderSide(color: colors.controlRim),
-                      ),
-                      splashFactory: NoSplash.splashFactory,
-                      animationDuration: reduceMotion
-                          ? Duration.zero
-                          : const Duration(milliseconds: 100),
-                    ),
-                    child: const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        ExcludeSemantics(
-                          child: Icon(Icons.settings_outlined, size: 17),
-                        ),
-                        SizedBox(width: 6),
-                        Flexible(
-                          child: Text(
-                            'Réglages',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight(650),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Icon-only Halo secondary control for the month block.
-class _MonthIconButton extends StatelessWidget {
-  const _MonthIconButton({
-    required this.label,
-    required this.icon,
-    required this.onPressed,
-    this.focusNode,
-  });
-
-  final String label;
-  final IconData icon;
-  final FocusNode? focusNode;
-  final VoidCallback? onPressed;
+  final DateTime month;
+  final FocusNode titleFocus, previousFocus, nextFocus, settingsFocus;
+  final VoidCallback? onSettings, onReset, onPrevious, onNext;
 
   @override
   Widget build(BuildContext context) {
     final colors = HaloColors.of(context);
-    return MergeSemantics(
-      child: Semantics(
-        label: label,
-        child: Tooltip(
-          message: label,
-          excludeFromSemantics: true,
-          child: TextButton(
-            focusNode: focusNode,
-            onPressed: onPressed,
-            style:
-                paymentControlStyle(
-                  context,
-                  padding: EdgeInsets.zero,
-                  minHeight: 44,
-                ).copyWith(
-                  foregroundColor: WidgetStateProperty.resolveWith(
-                    (states) => states.contains(WidgetState.disabled)
-                        ? colors.soft
-                        : colors.dateInk,
-                  ),
-                  backgroundColor: WidgetStateProperty.resolveWith(
-                    (states) =>
-                        states.contains(WidgetState.hovered) ||
-                            states.contains(WidgetState.pressed)
-                        ? colors.dateFace
-                        : Colors.transparent,
-                  ),
-                  side: WidgetStateProperty.resolveWith(
-                    (states) => states.contains(WidgetState.focused)
-                        ? BorderSide(color: colors.focus, width: 2)
-                        : BorderSide.none,
-                  ),
-                ),
-            child: ExcludeSemantics(child: Icon(icon, size: 20)),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _AddButton extends StatelessWidget {
-  const _AddButton({required this.colors, required this.onPressed});
-
-  final HaloColors colors;
-  final VoidCallback? onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    return HaloPrimaryButton(
-      label: 'Ajouter une dépense',
-      pill: true,
-      onPressed: onPressed,
-      icon: ExcludeSemantics(
-        child: Container(
-          width: 24,
-          height: 24,
-          decoration: BoxDecoration(
-            color: colors.dateInk,
-            shape: BoxShape.circle,
-          ),
-          child: Icon(Icons.add_rounded, size: 16, color: colors.dateFace),
-        ),
-      ),
-    );
-  }
-}
-
-class _ErrorPanel extends StatelessWidget {
-  const _ErrorPanel({required this.onRetry});
-
-  final VoidCallback onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = HaloColors.of(context);
-    return HaloPanel(
-      padding: const EdgeInsets.all(16),
+    final compact = MediaQuery.sizeOf(context).width <= 365;
+    final title = formatPaymentMonth(month);
+    final style = HaloTypography.monthTitle(context, colors);
+    final split = title.lastIndexOf(' ');
+    return FocusTraversalGroup(
+      policy: OrderedTraversalPolicy(),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(
-            'Impossible de charger les dépenses.',
-            style: TextStyle(fontSize: 13, height: 1.4, color: colors.ink),
-          ),
-          const SizedBox(height: 8),
-          HaloTextButton(label: 'Réessayer', onPressed: onRetry),
-        ],
-      ),
-    );
-  }
-}
-
-class _SectionHeader extends StatelessWidget {
-  const _SectionHeader({
-    required this.title,
-    required this.count,
-    required this.colors,
-  });
-
-  final String title;
-  final int count;
-  final HaloColors colors;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 9),
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: Semantics(
-              header: true,
-              label: title,
-              excludeSemantics: true,
-              child: Text(title, style: HaloTypography.sectionTitle(colors)),
+        children: [
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              _gutter(context),
+              10,
+              _gutter(context),
+              0,
             ),
-          ),
-          const SizedBox(width: 8),
-          Text(
-            count.toString().padLeft(2, '0'),
-            style: HaloTypography.counter(colors),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _PreorderCard extends StatefulWidget {
-  const _PreorderCard({
-    super.key,
-    required this.payment,
-    required this.colors,
-    required this.onTap,
-  });
-
-  final Payment payment;
-  final HaloColors colors;
-  final void Function(Payment) onTap;
-
-  @override
-  State<_PreorderCard> createState() => _PreorderCardState();
-}
-
-class _PreorderCardState extends State<_PreorderCard> {
-  bool _hovered = false;
-  bool _focused = false;
-  bool _pressed = false;
-
-  void _open() => widget.onTap(widget.payment);
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = widget.colors;
-    final payment = widget.payment;
-    final amount = formatPaymentAmount(BigInt.from(payment.amountCents));
-    final highlighted = _hovered || _pressed || _focused;
-    final secondary = colors.isDark && highlighted ? colors.ink : colors.soft;
-    return Semantics(
-      container: true,
-      button: true,
-      label:
-          'Sortie le ${formatPaymentLongDate(payment.date)}, '
-          '${payment.name}, $amount',
-      onTap: _open,
-      child: FocusableActionDetector(
-        mouseCursor: SystemMouseCursors.click,
-        shortcuts: const <ShortcutActivator, Intent>{
-          SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
-          SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
-        },
-        actions: <Type, Action<Intent>>{
-          ActivateIntent: CallbackAction<ActivateIntent>(
-            onInvoke: (_) {
-              _open();
-              return null;
-            },
-          ),
-        },
-        onShowHoverHighlight: (value) => setState(() => _hovered = value),
-        onShowFocusHighlight: (value) => setState(() => _focused = value),
-        child: ExcludeSemantics(
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTapDown: (_) => setState(() => _pressed = true),
-            onTapCancel: () => setState(() => _pressed = false),
-            onTapUp: (_) => setState(() => _pressed = false),
-            onTap: _open,
-            child: AnimatedContainer(
-              duration: MediaQuery.disableAnimationsOf(context)
-                  ? Duration.zero
-                  : const Duration(milliseconds: 120),
-              constraints: const BoxConstraints(minHeight: 44),
-              padding: const EdgeInsets.fromLTRB(10, 10, 15, 10),
-              decoration: colors.panelDecoration().copyWith(
-                color: highlighted ? colors.dateFace : colors.panel,
-              ),
-              foregroundDecoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(
-                  color: _focused ? colors.focus : Colors.transparent,
-                  width: 3,
-                ),
-              ),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 48),
               child: Row(
-                children: <Widget>[
-                  Container(
-                    width: 53,
-                    padding: const EdgeInsets.symmetric(vertical: 5),
-                    decoration: BoxDecoration(
-                      color: colors.dateFace,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Column(
-                      children: <Widget>[
-                        Text(
-                          payment.date.day.toString().padLeft(2, '0'),
-                          style: TextStyle(
-                            color: colors.dateInk,
-                            fontSize: 20,
-                            fontWeight: const FontWeight(650),
-                            fontFeatures: HaloTypography.tabularFigures,
-                            height: 1.04,
-                          ),
-                        ),
-                        Text(
-                          formatPaymentMonthAbbreviation(payment.date),
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: colors.dateInk,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
+                textDirection: TextDirection.rtl,
+                children: [
+                  _HeaderButton(
+                    order: 0,
+                    label: 'Réglages',
+                    focusNode: settingsFocus,
+                    onTap: onSettings,
+                    tooltip: false,
+                    child: CustomPaint(
+                      size: const Size.square(22),
+                      painter: _GlyphPainter(_Glyph.settings, colors.ink),
                     ),
                   ),
-                  const SizedBox(width: 13),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(
-                          payment.name,
-                          style: TextStyle(
-                            color: colors.ink,
-                            fontSize: 16,
-                            fontWeight: const FontWeight(650),
-                            height: 1.25,
-                            letterSpacing: -0.38,
-                          ),
-                        ),
-                        Text(
-                          amount,
-                          style: TextStyle(
-                            color: secondary,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                            fontFeatures: HaloTypography.tabularFigures,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 13),
-                  Icon(Icons.chevron_right_rounded, size: 15, color: secondary),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ExpensePanel extends StatelessWidget {
-  const _ExpensePanel({
-    required this.expenses,
-    required this.colors,
-    required this.onOpenExpense,
-  });
-
-  final List<LedgerExpense> expenses;
-  final HaloColors colors;
-  final void Function(LedgerExpense expense) onOpenExpense;
-
-  @override
-  Widget build(BuildContext context) {
-    return HaloPanel(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-      child: expenses.isEmpty
-          ? Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              child: Text(
-                'Aucune ce mois-ci.',
-                style: TextStyle(fontSize: 13, height: 1.4, color: colors.soft),
-              ),
-            )
-          : Column(
-              children: <Widget>[
-                for (
-                  var index = 0;
-                  index < expenses.length;
-                  index++
-                ) ...<Widget>[
-                  _ExpenseRow(
-                    key: ValueKey<String>(_rowKey(expenses[index])),
-                    expense: expenses[index],
-                    colors: colors,
-                    first: index == 0,
-                    last: index == expenses.length - 1,
-                    onTap: () => onOpenExpense(expenses[index]),
-                  ),
-                  if (index != expenses.length - 1)
-                    HaloWaveSeparator(color: colors.line),
-                ],
-              ],
-            ),
-    );
-  }
-
-  static String _rowKey(LedgerExpense expense) {
-    final source = expense is RecurringOccurrence ? 'recurring' : 'one-off';
-    return '$source:${expense.id}';
-  }
-}
-
-class _ExpenseRow extends StatefulWidget {
-  const _ExpenseRow({
-    super.key,
-    required this.expense,
-    required this.colors,
-    required this.first,
-    required this.last,
-    required this.onTap,
-  });
-
-  final LedgerExpense expense;
-  final HaloColors colors;
-  final bool first;
-  final bool last;
-  final VoidCallback onTap;
-
-  @override
-  State<_ExpenseRow> createState() => _ExpenseRowState();
-}
-
-class _ExpenseRowState extends State<_ExpenseRow> {
-  bool _hovered = false;
-  bool _focused = false;
-  bool _pressed = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = widget.colors;
-    final expense = widget.expense;
-    final isSubscription =
-        expense is RecurringOccurrence &&
-        expense.charge.kind == RecurringKind.subscription;
-    final typeLabel = isSubscription
-        ? kSubscriptionTypeLabel
-        : kPaymentTypeLabel;
-    final highlighted = _hovered || _focused;
-    // In dark theme the hover background is date-face; secondary text then
-    // drops below 4.5:1, so it switches to ink while hovered or focused.
-    final secondary = colors.isDark && (highlighted || _pressed)
-        ? colors.ink
-        : colors.soft;
-    final radius = BorderRadius.vertical(
-      top: Radius.circular(widget.first ? 13 : 0),
-      bottom: Radius.circular(widget.last ? 13 : 0),
-    );
-    final amount = formatPaymentAmount(BigInt.from(expense.amountCents));
-    final label =
-        '${formatPaymentShortDate(expense.date)}, ${expense.name}, '
-        '$typeLabel, $amount';
-
-    return Semantics(
-      container: true,
-      button: true,
-      label: label,
-      onTap: widget.onTap,
-      excludeSemantics: true,
-      child: FocusableActionDetector(
-        mouseCursor: SystemMouseCursors.click,
-        shortcuts: const <ShortcutActivator, Intent>{
-          SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
-          SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
-        },
-        actions: <Type, Action<Intent>>{
-          ActivateIntent: CallbackAction<ActivateIntent>(
-            onInvoke: (_) {
-              widget.onTap();
-              return null;
-            },
-          ),
-        },
-        onShowHoverHighlight: (value) {
-          if (_hovered != value) {
-            setState(() => _hovered = value);
-          }
-        },
-        onShowFocusHighlight: (value) {
-          if (_focused != value) {
-            setState(() => _focused = value);
-          }
-        },
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTapDown: (_) => setState(() => _pressed = true),
-          onTapCancel: () => setState(() => _pressed = false),
-          onTapUp: (_) => setState(() => _pressed = false),
-          onTap: widget.onTap,
-          child: AnimatedContainer(
-            duration: MediaQuery.disableAnimationsOf(context)
-                ? Duration.zero
-                : const Duration(milliseconds: 120),
-            constraints: const BoxConstraints(minHeight: 44),
-            padding: const EdgeInsets.symmetric(vertical: 9),
-            decoration: BoxDecoration(
-              color: highlighted ? colors.dateFace : Colors.transparent,
-              borderRadius: radius,
-              border: Border.all(
-                color: _focused ? colors.focus : Colors.transparent,
-                width: 2,
-              ),
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                SizedBox(
-                  width: 54,
-                  child: Padding(
-                    padding: const EdgeInsets.only(top: 1),
-                    child: Text(
-                      formatPaymentShortDate(expense.date),
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        height: 1.4,
-                        fontFeatures: HaloTypography.tabularFigures,
-                        color: secondary,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        expense.name,
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          height: 1.25,
-                          color: colors.ink,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          ExcludeSemantics(
-                            child: Icon(
-                              isSubscription
-                                  ? Icons.repeat
-                                  : Icons.shopping_bag_outlined,
-                              size: 14,
-                              color: secondary,
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          Flexible(
-                            child: Text(
-                              typeLabel,
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w400,
-                                height: 1.4,
-                                color: secondary,
+                  if (onReset != null)
+                    Flexible(
+                      flex: 3,
+                      child: _HeaderButton(
+                        order: 1,
+                        label: 'Mois en cours',
+                        onTap: onReset,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.today_rounded, size: 18),
+                            const SizedBox(width: 5),
+                            Flexible(
+                              child: Text(
+                                'Mois en cours',
+                                style: TextStyle(fontSize: compact ? 12.8 : 14),
                               ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 91),
-                  child: Text(
-                    amount,
-                    textAlign: TextAlign.right,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      height: 1.25,
-                      letterSpacing: -0.15,
-                      fontFeatures: HaloTypography.tabularFigures,
-                      color: colors.ink,
+                    ),
+                  Expanded(
+                    flex: 4,
+                    child: Row(
+                      children: [
+                        CustomPaint(
+                          size: const Size.square(27),
+                          painter: _GlyphPainter(_Glyph.mark, colors.accent),
+                        ),
+                        const SizedBox(width: 7),
+                        Flexible(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              'tana',
+                              style: HaloTypography.wordmark(colors),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
+                ],
+              ),
+            ),
+          ),
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              compact ? 6 : 12,
+              compact ? 0 : 4,
+              compact ? 6 : 12,
+              compact ? 6 : 12,
+            ),
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 44),
+                  child: FocusTraversalOrder(
+                    order: const NumericFocusOrder(2),
+                    child: Focus(
+                      key: const ValueKey('home-month-title-focus'),
+                      focusNode: titleFocus,
+                      child: Semantics(
+                        header: true,
+                        headingLevel: 1,
+                        liveRegion: true,
+                        label: title,
+                        excludeSemantics: true,
+                        child: Text.rich(
+                          TextSpan(
+                            text: title.substring(0, split),
+                            children: [
+                              TextSpan(
+                                text: title.substring(split),
+                                style: TextStyle(
+                                  fontSize: style.fontSize! * .8,
+                                  fontWeight: const FontWeight(460),
+                                  color: colors.day,
+                                ),
+                              ),
+                            ],
+                          ),
+                          style: style,
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    _HeaderButton(
+                      order: 3,
+                      label: 'Mois précédent',
+                      focusNode: previousFocus,
+                      onTap: onPrevious,
+                      child: const Icon(Icons.chevron_left_rounded, size: 23),
+                    ),
+                    _HeaderButton(
+                      order: 4,
+                      label: 'Mois suivant',
+                      focusNode: nextFocus,
+                      onTap: onNext,
+                      child: const Icon(Icons.chevron_right_rounded, size: 23),
+                    ),
+                  ],
                 ),
               ],
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HeaderButton extends StatelessWidget {
+  const _HeaderButton({
+    required this.label,
+    required this.child,
+    required this.onTap,
+    this.focusNode,
+    this.tooltip = true,
+    required this.order,
+  });
+  final String label;
+  final Widget child;
+  final VoidCallback? onTap;
+  final FocusNode? focusNode;
+  final bool tooltip;
+  final double order;
+
+  @override
+  Widget build(BuildContext context) {
+    final button = TextButton(
+      focusNode: focusNode,
+      onPressed: onTap,
+      style: paymentControlStyle(
+        context,
+        padding: EdgeInsets.zero,
+        minHeight: 44,
+      ),
+      child: ExcludeSemantics(
+        child: Opacity(opacity: onTap == null ? 0.46 : 1, child: child),
+      ),
+    );
+    return FocusTraversalOrder(
+      order: NumericFocusOrder(order),
+      child: MergeSemantics(
+        child: Semantics(
+          label: label,
+          child: tooltip
+              ? Tooltip(
+                  message: label,
+                  excludeFromSemantics: true,
+                  child: button,
+                )
+              : button,
         ),
+      ),
+    );
+  }
+}
+
+class _Summary extends StatelessWidget {
+  const _Summary({
+    required this.data,
+    required this.current,
+    required this.include,
+    required this.retry,
+  });
+  final MonthExpenses? data;
+  final bool current, include;
+  final VoidCallback? retry;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = HaloColors.of(context);
+    final compact = MediaQuery.sizeOf(context).width <= 365;
+    final amount = data == null
+        ? null
+        : formatPaymentAmount(data!.totalCents(includePreorders: include));
+    var style = HaloTypography.monthTotal(context, colors);
+    if (amount != null && amount.length > 9) {
+      style = style.copyWith(fontSize: compact ? 21 : 24);
+    }
+    return Container(
+      padding: EdgeInsets.fromLTRB(
+        _gutter(context),
+        compact ? 13 : 16,
+        _gutter(context),
+        compact ? 13 : 18,
+      ),
+      decoration: BoxDecoration(
+        color: colors.summaryBase,
+        borderRadius: const BorderRadius.vertical(
+          top: Radius.circular(24),
+          bottom: Radius.circular(28),
+        ),
+        boxShadow: [
+          BoxShadow(color: colors.plank, offset: const Offset(0, -1)),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (retry != null) ...[
+            const Text('Impossible de charger les dépenses.'),
+            HaloTextButton(label: 'Réessayer', onPressed: retry),
+          ] else ...[
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              children: [
+                Text(
+                  'Total du mois',
+                  semanticsLabel: current ? 'Total du mois en cours' : null,
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: const FontWeight(655),
+                    color: colors.ink,
+                    letterSpacing: -.24,
+                  ),
+                ),
+                if (amount == null)
+                  Text('Chargement…', style: HaloTypography.summaryNote(colors))
+                else
+                  ShelfAmount(text: amount, style: style),
+              ],
+            ),
+            if (data != null) ...[
+              const SizedBox(height: 3),
+              Text(
+                include
+                    ? 'Précommandes du mois incluses.'
+                    : 'Précommandes du mois exclues.',
+                style: HaloTypography.summaryNote(colors),
+              ),
+            ],
+          ],
+        ],
       ),
     );
   }

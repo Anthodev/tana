@@ -118,6 +118,8 @@ class _MainAppState extends State<MainApp> {
                     themeMode: _themeMode,
                     onCommit: onCommit,
                     onThemeCommit: (mode) => _commitTheme(store, mode),
+                    readAddOnLeft: store.readAddOnLeft,
+                    onAddOnLeftCommit: store.setAddOnLeft,
                     onOpenSources: () => Navigator.of(context).push<void>(
                       MaterialPageRoute<void>(
                         builder: (_) => SourcesPage(

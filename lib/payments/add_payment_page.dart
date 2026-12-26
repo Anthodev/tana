@@ -3,13 +3,13 @@ import 'package:material_ui/material_ui.dart';
 import '../halo/halo.dart';
 import '../settings/sources_page.dart' show showCreateSourceDialog;
 import 'dashboard_icons.dart';
+import 'expense_icon.dart';
 import 'expense_source.dart';
 import 'payment_format.dart';
 import 'payment_page_parts.dart';
 import 'payment_store.dart';
 import 'recurrence.dart';
 import 'source_choices.dart';
-import 'source_logo_catalog.dart';
 
 enum _Step {
   type('Type'),
@@ -385,6 +385,12 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
       _ => (_resolvedName, _step.label),
     };
     final stepNumber = (_path.indexOf(_step) + 1).toString().padLeft(2, '0');
+    final glyph = _isSubscription
+        ? ExpenseGlyphKind.subscription
+        : _isPreorder
+        ? ExpenseGlyphKind.preorder
+        : ExpenseGlyphKind.payment;
+    final choiceStep = _step == _Step.type || _step == _Step.recurrence;
     return PopScope<bool>(
       // Back must see the new step even before the next build registers it.
       canPop: false,
@@ -398,13 +404,31 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (choiceStep)
+              SizedBox(
+                height: (MediaQuery.sizeOf(context).height * .38 - 162).clamp(
+                  12.0,
+                  168.0,
+                ),
+              ),
             PaymentHeading(
+              composer: _step == _Step.type
+                  ? null
+                  : _step == _Step.nameEntry ||
+                        _step == _Step.service ||
+                        _source?.logoId == null
+                  ? ExpenseGlyph(kind: glyph, size: 24)
+                  : SourceTile(
+                      store: widget.store,
+                      logoId: _source!.logoId,
+                      kind: glyph,
+                    ),
               eyebrow: eyebrow,
               title: title,
               focusTitle: !_step.isInput,
               focusNode: _step.isInput ? null : _currentFocus,
             ),
-            const SizedBox(height: 17),
+            const SizedBox(height: 20),
             _buildStep(context),
           ],
         ),
@@ -415,18 +439,24 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
   Widget _buildStep(BuildContext context) {
     final selectedDate = _selectedDate;
     return switch (_step) {
-      _Step.type => _choiceRow([
-        PaymentChoice(
-          label: kSubscriptionTypeLabel,
-          icon: Icons.repeat,
-          onPressed: () => _selectKind(RecurringKind.subscription),
-        ),
-        PaymentChoice(
-          label: kPaymentTypeLabel,
-          icon: Icons.shopping_bag_outlined,
-          onPressed: () => _selectKind(RecurringKind.payment),
-        ),
-      ]),
+      _Step.type => Column(
+        children: [
+          PaymentChoice(
+            label: kSubscriptionTypeLabel,
+            image: const ExpenseGlyph(
+              kind: ExpenseGlyphKind.subscription,
+              size: 24,
+            ),
+            onPressed: () => _selectKind(RecurringKind.subscription),
+          ),
+          const SizedBox(height: 13),
+          PaymentChoice(
+            label: kPaymentTypeLabel,
+            image: const ExpenseGlyph(kind: ExpenseGlyphKind.payment, size: 24),
+            onPressed: () => _selectKind(RecurringKind.payment),
+          ),
+        ],
+      ),
       _Step.service => SourceChoices(
         store: widget.store,
         onSelected: _selectService,
@@ -443,10 +473,13 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
                     label: _source == null
                         ? 'Choisir une source'
                         : 'Source : ${_source!.name}',
-                    image: SourceLogoImage.resolve(
-                      store: widget.store,
-                      id: _source?.logoId,
-                    ),
+                    layout: PaymentChoiceLayout.line,
+                    image: _source == null
+                        ? null
+                        : SourceTile.forSource(
+                            store: widget.store,
+                            source: _source!,
+                          ),
                     focusNode: _sourceFocus,
                     onPressed: _pickSource,
                   ),
@@ -458,14 +491,19 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
                   const SizedBox(height: 10),
                   PaymentChoice(
                     label: kPreorderTypeLabel,
+                    layout: PaymentChoiceLayout.line,
                     checked: _isPreorder,
                     onPressed: _togglePreorder,
                   ),
                 ],
               )
-            : HaloTextButton(
-                label: 'Créer une source',
-                onPressed: _createSubscriptionSource,
+            : SizedBox(
+                width: double.infinity,
+                child: TextButton(
+                  style: paymentActionStyle(context),
+                  onPressed: _createSubscriptionSource,
+                  child: const Text('Créer une source'),
+                ),
               ),
       ),
       _Step.amount => _inputStep(
@@ -480,17 +518,29 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
           if (!_isSubscription)
             PaymentChoice(
               label: kOneOffRecurrenceLabel,
+              image: const ExpenseGlyph(
+                kind: ExpenseGlyphKind.payment,
+                size: 24,
+              ),
               onPressed: () => _selectCadence(null),
             ),
           if (!_isPreorder) ...[
-            if (!_isSubscription) const SizedBox(height: 10),
+            if (!_isSubscription) const SizedBox(height: 13),
             PaymentChoice(
               label: 'Tous les mois',
+              image: const ExpenseGlyph(
+                kind: ExpenseGlyphKind.subscription,
+                size: 24,
+              ),
               onPressed: () => _selectCadence(RecurrenceCadence.monthly),
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 13),
             PaymentChoice(
               label: 'Tous les ans',
+              image: const ExpenseGlyph(
+                kind: ExpenseGlyphKind.subscription,
+                size: 24,
+              ),
               onPressed: () => _selectCadence(RecurrenceCadence.yearly),
             ),
           ],
@@ -505,7 +555,7 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
                 : formatPaymentLongDate(selectedDate),
             onPressed: () => _pickDate(_Step.date),
           ),
-          const SizedBox(height: 17),
+          const SizedBox(height: 14),
           HaloPrimaryButton(
             label: 'Suivant',
             onPressed: selectedDate == null ? null : _confirmDate,
@@ -516,14 +566,6 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
       _Step.recap => _buildRecap(context),
     };
   }
-
-  Widget _choiceRow(List<PaymentChoice> choices) => Row(
-    children: [
-      Expanded(child: choices[0]),
-      const SizedBox(width: 10),
-      Expanded(child: choices[1]),
-    ],
-  );
 
   Widget _inputStep({
     required TextEditingController controller,
@@ -547,8 +589,8 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
           // Validate before the default Done behavior can dismiss the keyboard.
           onEditingComplete: onNext,
         ),
-        const SizedBox(height: 17),
-        if (extra != null) ...[extra, const SizedBox(height: 17)],
+        const SizedBox(height: 14),
+        if (extra != null) ...[extra, const SizedBox(height: 14)],
         HaloPrimaryButton(label: 'Suivant', onPressed: onNext, expand: true),
       ],
     );
@@ -588,7 +630,7 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
             ),
           ],
         ),
-        const SizedBox(height: 17),
+        const SizedBox(height: 14),
         if (_saveFailed) ...[
           Semantics(
             liveRegion: true,

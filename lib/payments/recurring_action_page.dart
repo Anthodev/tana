@@ -169,9 +169,9 @@ class _RecurringActionPageState extends State<RecurringActionPage> {
       return;
     }
     if (mounted && ModalRoute.of(context)?.isCurrent == true) {
-      Navigator.of(context).pop<({int? correctedAmountCents})>(
-        (correctedAmountCents: _isCorrection ? amountCents : null),
-      );
+      Navigator.of(context).pop<({int? correctedAmountCents})>((
+        correctedAmountCents: _isCorrection ? amountCents : null,
+      ));
     }
   }
 
@@ -237,11 +237,17 @@ class _RecurringActionPageState extends State<RecurringActionPage> {
             title: title,
           ),
           const SizedBox(height: 17),
-          if (_isCorrection)
-            PaymentProperty(
-              label: 'Échéance',
-              value: formatPaymentLongDate(occurrence.date),
+          if (_isCorrection) ...[
+            PaymentProperties(
+              rows: [
+                PaymentProperty(
+                  label: 'Échéance',
+                  value: formatPaymentLongDate(occurrence.date),
+                ),
+              ],
             ),
+            const SizedBox(height: 14),
+          ],
           if (amountInput != null) ...[
             ExcludeFocus(
               excluding: _saving,
@@ -267,13 +273,17 @@ class _RecurringActionPageState extends State<RecurringActionPage> {
             const SizedBox(height: 12),
           ],
           if (!_isCorrection)
-            PaymentProperty(
-              label: _effectiveDateLabel,
-              value: effectiveOn == null
-                  ? 'À choisir'
-                  : formatPaymentLongDate(effectiveOn),
-              enabled: !_saving,
-              onPressed: _pickDate,
+            PaymentProperties(
+              rows: [
+                PaymentProperty(
+                  label: _effectiveDateLabel,
+                  value: effectiveOn == null
+                      ? 'À choisir'
+                      : formatPaymentLongDate(effectiveOn),
+                  enabled: !_saving,
+                  onPressed: _pickDate,
+                ),
+              ],
             ),
           Text(help, style: HaloTypography.summaryNote(colors)),
           const SizedBox(height: 17),

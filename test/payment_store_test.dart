@@ -986,6 +986,59 @@ void main() {
     }
   });
 
+  test('persists the add button side independently on reopen', () async {
+    expect(await store!.readAddOnLeft(), isFalse);
+
+    for (final onLeft in [true, false]) {
+      await store!.setAddOnLeft(onLeft);
+      await store!.setThemeMode(ThemeMode.light);
+      await store!.setIncludePreorders(false);
+      await store!.close();
+      store = await PaymentStore.open(
+        factory: databaseFactoryFfi,
+        path: databasePath,
+        now: () => clock,
+      );
+
+      expect(await store!.readAddOnLeft(), onLeft);
+      expect(await store!.readThemeMode(), ThemeMode.light);
+      expect(await store!.readIncludePreorders(), isFalse);
+    }
+  });
+
+  test('v9 upgrade preserves data and defaults add button right', () async {
+    await store!.setThemeMode(ThemeMode.dark);
+    await store!.setIncludePreorders(false);
+    await store!.addPayment(
+      name: 'Café',
+      amountCents: 160,
+      date: DateTime.utc(2026, 12, 4),
+    );
+    await store!.close();
+    // Restore the complete v9 schema: v10 adds only this singleton table.
+    await _withRawLedger(databasePath, (raw) async {
+      await raw.execute('DROP TABLE add_button_preferences');
+      await raw.execute('PRAGMA user_version = 9');
+    }, readOnly: false);
+
+    Future<PaymentStore> reopen() => PaymentStore.open(
+      factory: databaseFactoryFfi,
+      path: databasePath,
+      now: () => clock,
+    );
+    store = await reopen();
+    expect(await store!.readAddOnLeft(), isFalse);
+    await store!.setAddOnLeft(true);
+    await store!.close();
+
+    store = await reopen();
+    expect(await store!.readAddOnLeft(), isTrue);
+    expect(await store!.readThemeMode(), ThemeMode.dark);
+    expect(await store!.readIncludePreorders(), isFalse);
+    final month = await store!.readMonth(DateTime.utc(2026, 12));
+    expect(month.expenses.single.name, 'Café');
+  });
+
   test('keeps the theme and preorder preferences independent', () async {
     await store!.setThemeMode(ThemeMode.dark);
     await store!.setIncludePreorders(false);

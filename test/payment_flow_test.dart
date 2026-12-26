@@ -12,6 +12,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:tana/main.dart';
 import 'package:tana/halo/halo.dart';
 import 'package:tana/payments/dashboard_icons.dart';
+import 'package:tana/payments/expense_icon.dart';
 import 'package:tana/payments/expense_source.dart';
 import 'package:tana/payments/payment_format.dart';
 import 'package:tana/payments/payment_page_parts.dart';
@@ -23,6 +24,24 @@ const _deleteLabel = 'Supprimer';
 const _deleteTitle = 'Supprimer ce paiement ?';
 const _releaseDateLabel = 'Date de sortie';
 const _includePreordersLabel = 'Inclure les précommandes dans le total';
+
+Finder get _addButton => find.bySemanticsLabel('Ajouter une dépense');
+
+Finder get _settingsButton => find.bySemanticsLabel('Réglages');
+
+bool _settingsFocused(WidgetTester tester) => tester
+    .widget<TextButton>(
+      find.descendant(of: _settingsButton, matching: find.byType(TextButton)),
+    )
+    .focusNode!
+    .hasPrimaryFocus;
+
+Finder get _netflixIcon => find.descendant(
+  of: find.widgetWithText(PaymentChoice, 'Netflix'),
+  matching: find.byWidgetPredicate(
+    (widget) => widget is ExpenseGlyph && widget.kind == ExpenseGlyphKind.video,
+  ),
+);
 
 Finder _deleteDialogAction(String label) => find.descendant(
   of: find.byType(AlertDialog),
@@ -70,9 +89,30 @@ Future<void> _expectRenderedLogo(
     if (rawImages.length == count &&
         rawImages.every((image) => image.image != null)) {
       for (final image in rawImages) {
-        expect(image.width, 26);
-        expect(image.height, 26);
+        expect(image.width, 30);
+        expect(image.height, 30);
         expect(image.fit, BoxFit.contain);
+        final tile = find.ancestor(
+          of: find.byWidget(image),
+          matching: find.byType(SourceLogoImage),
+        );
+        expect(tester.getSize(tile), const Size.square(40));
+        final decoration =
+            tester
+                    .widget<DecoratedBox>(
+                      find.descendant(
+                        of: tile,
+                        matching: find.byType(DecoratedBox),
+                      ),
+                    )
+                    .decoration
+                as BoxDecoration;
+        final dark =
+            Theme.of(tester.element(tile)).brightness == Brightness.dark;
+        expect(
+          decoration.color,
+          dark || asset == _debianAsset ? Colors.white : null,
+        );
       }
       return;
     }
@@ -101,6 +141,24 @@ void main() {
     await app.tap('Ajouter une dépense');
     expect(find.text('Étape 01 · Type'), findsOneWidget);
     expect(find.text('Abonnement'), findsOneWidget);
+    final subscription = find.widgetWithText(PaymentChoice, 'Abonnement');
+    final payment = find.widgetWithText(PaymentChoice, 'Paiement');
+    expect(tester.getSize(subscription).height, greaterThanOrEqualTo(78));
+    expect(
+      tester.getRect(subscription).bottom,
+      lessThan(tester.getRect(payment).top),
+    );
+    for (final (row, kind) in [
+      (subscription, ExpenseGlyphKind.subscription),
+      (payment, ExpenseGlyphKind.payment),
+    ]) {
+      final glyph = find.descendant(
+        of: row,
+        matching: find.byType(ExpenseGlyph),
+      );
+      expect(tester.widget<ExpenseGlyph>(glyph).kind, kind);
+      expect(tester.getSize(glyph), const Size.square(24));
+    }
     final title = tester.element(find.text('Type de dépense'));
     expect(Focus.of(title).hasPrimaryFocus, isTrue);
     await app.tap('Paiement');
@@ -268,12 +326,22 @@ void main() {
     expect(tester.widget<HaloPrimaryButton>(next).onPressed, isNull);
     final disabledFace = nextFace();
     expect(disabledFace.gradient, isNull);
-    expect(disabledFace.color, isNotNull);
+    final accent = HaloColors.of(tester.element(next)).accent;
+    double opacity() => tester
+        .widget<Opacity>(
+          find.descendant(of: next, matching: find.byType(Opacity)),
+        )
+        .opacity;
+    expect(disabledFace.color, accent);
+    expect(opacity(), 0.46);
     expect(disabledFace.boxShadow, isEmpty);
     await app.tap('Choisir une date');
     await app.chooseDate(day: '30');
-    expect(nextFace().gradient, isNotNull);
-    expect(nextFace().boxShadow, isNotEmpty);
+    expect(tester.widget<HaloPrimaryButton>(next).onPressed, isNotNull);
+    expect(nextFace().color, accent);
+    expect(opacity(), 1);
+    expect(nextFace().gradient, isNull);
+    expect(nextFace().boxShadow, isEmpty);
     await app.tap('Suivant');
     expect(find.text('Étape 06 · Récapitulatif'), findsOneWidget);
     await app.tap('Retour');
@@ -502,10 +570,7 @@ void main() {
       expect(toggleState(), committed);
       await app.tap('Retour');
       expectDecember(included: include);
-      expect(
-        Focus.of(tester.element(find.text('Réglages'))).hasPrimaryFocus,
-        isTrue,
-      );
+      expect(_settingsFocused(tester), isTrue);
     }
     await app.relaunch();
     expectDecember(included: false);
@@ -513,10 +578,7 @@ void main() {
     expect(toggleState(), Tristate.isFalse);
     await app.systemBack();
     expectDecember(included: false);
-    expect(
-      Focus.of(tester.element(find.text('Réglages'))).hasPrimaryFocus,
-      isTrue,
-    );
+    expect(_settingsFocused(tester), isTrue);
   }, seed: _seedDecemberPreorders);
 
   _flowTest('keyboard activation of Retour focuses the previous input', (
@@ -787,6 +849,8 @@ void main() {
     );
     await app.systemBack();
     expect(status, findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+    expect(status, findsNothing);
     await app.tap('Retour');
     await app.waitFor(find.text('23,25\u00a0€'));
     await app.relaunch();
@@ -1330,6 +1394,22 @@ void main() {
     await app.waitFor(find.text('Fnac'));
     expectLive('Source créée.');
     expect(launcherFocused(createSource), isTrue);
+    tester.view.padding = const FakeViewPadding(bottom: 24);
+    await tester.pump();
+    final status = find.text('Source créée.');
+    expect(status.hitTestable(), findsNothing);
+    expect(
+      tester.getRect(status).bottom,
+      tester.view.physicalSize.height - 24 - 18 - 12,
+    );
+    final row = tester.getTopLeft(find.text('Fnac'));
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text('Source créée.'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 900));
+    expect(find.text('Source créée.'), findsNothing);
+    expect(tester.getTopLeft(find.text('Fnac')), row);
+    tester.view.resetPadding();
+    await tester.pump();
 
     await app.tap(createSource);
     await app.enter('fNaC');
@@ -1466,6 +1546,8 @@ void main() {
     expectLive('Source supprimée.');
 
     await app.tap('Retour');
+    await tester.pump(const Duration(seconds: 3));
+    expect(tester.takeException(), isNull);
     expect(sourcesFocused(), isTrue);
     await app.tap('Retour');
     await app.waitFor(find.text('Décembre 2026'));
@@ -1959,7 +2041,7 @@ void main() {
       await app.waitFor(find.text('Mon serveur'));
       await _expectRenderedLogo(tester, _debianAsset);
       expect(find.text('Netflix'), findsOneWidget);
-      expect(find.byIcon(Icons.movie_outlined), findsOneWidget);
+      expect(_netflixIcon, findsOneWidget);
       await app.tap('Retour');
       await app.tap('Retour');
       await app.waitFor(find.text('Décembre 2026'));
@@ -1987,7 +2069,8 @@ void main() {
       await app.tap('Serveur perso');
       expect(find.text('Source'), findsOneWidget);
       expect(find.text('Mon serveur'), findsOneWidget);
-      expect(find.byType(SourceLogoImage), findsNothing);
+      await app.waitFor(find.byType(SourceLogoImage));
+      await _expectRenderedLogo(tester, _debianAsset);
       await app.systemBack();
     },
     wrap: (child) => _withLogoAssets(child),
@@ -2112,6 +2195,8 @@ void main() {
       await app.tap('Enregistrer');
       await app.waitFor(find.text('Cette source n’est plus disponible.'));
       await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 3));
+      expect(find.text('Cette source n’est plus disponible.'), findsOneWidget);
       expect(find.byType(AlertDialog), findsNothing);
       await app.waitFor(find.text('Aucune source personnalisée.'));
       expect(find.text(editLogo), findsNothing);
@@ -2217,13 +2302,24 @@ void main() {
   }, wrap: (child) => _withLogoAssets(child));
 
   _flowTest(
-    'shows a source with an unknown logo as text only',
+    'preserves a source with an unknown logo and offers removal in the editor',
     (app) async {
       await app.tap('Réglages');
       await app.tap('Sources');
       await app.waitFor(find.text('Ancien logo'));
       expect(find.byType(SourceLogoImage), findsNothing);
       expect(find.text('Modifier le logo'), findsOneWidget);
+      await app.tap('Modifier le logo');
+      expect(
+        find.text('Logo indisponible. Choisissez un autre logo ou retirez-le.'),
+        findsOneWidget,
+      );
+      await app.tap('Retirer le logo');
+      expect(
+        find.text('Logo indisponible. Choisissez un autre logo ou retirez-le.'),
+        findsNothing,
+      );
+      await app.tap('Annuler');
 
       await app.tap('Retour');
       await app.tap('Retour');
@@ -2240,6 +2336,74 @@ void main() {
       await store.createSource('Ancien logo', logoId: 'legacy-mark');
     },
   );
+
+  for (final missing in [true, false]) {
+    const logoId = 'dashboard-icons:sonarr';
+    final corrupt = Uint8List.fromList([1, 2, 3]);
+    final transport = _FakeDashboardIcons();
+    _flowTest(
+      'warns in the source editor when stored logo bytes are ${missing ? 'missing' : 'corrupt'}',
+      (app) async {
+        final tester = app.tester;
+        if (missing) {
+          await app.execute(
+            "DELETE FROM selected_source_logos WHERE id = '$logoId'",
+          );
+        }
+        await app.tap('Réglages');
+        await app.tap('Sources');
+        await app.waitFor(find.text('Mon serveur'));
+        final warning = find.text(
+          'Logo indisponible. Choisissez un autre logo ou retirez-le.',
+        );
+        expect(warning, findsNothing);
+        await app.tap('Modifier le logo');
+        await app.waitFor(warning);
+        expect(
+          tester.getSemantics(warning).flagsCollection.isLiveRegion,
+          isTrue,
+        );
+        expect(_dialogText('Mon serveur'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.byType(ExpenseGlyph),
+          ),
+          findsOneWidget,
+        );
+        expect(transport.requests, isEmpty);
+        if (missing) {
+          await app.tap('Retirer le logo');
+        } else {
+          await app.tap('Changer le logo');
+          await app.waitFor(find.text('Rechercher un logo'));
+          await app.enter('immich');
+          await app.waitFor(find.text('Immich'));
+          await _pumpOnlineLogo(tester);
+          await app.tap('Immich');
+          await _expectRenderedMemoryLogo(tester, transport.imageBytes);
+        }
+        expect(warning, findsNothing);
+        await app.tap('Annuler');
+        final sources = (await tester.runAsync(
+          () => _customSources(app.store),
+        ))!;
+        expect(sources.single.logoId, logoId);
+        expect(
+          await tester.runAsync(() => app.store.loadSourceLogo(logoId)),
+          missing ? isNull : orderedEquals(corrupt),
+        );
+      },
+      seed: (store) async {
+        await store.createSource(
+          'Mon serveur',
+          logoId: logoId,
+          logoBytes: corrupt,
+        );
+      },
+      dashboardIconsClient: transport.client,
+    );
+  }
 
   final onlineTransport = _FakeDashboardIcons();
   _flowTest(
@@ -2272,7 +2436,8 @@ void main() {
         matching: find.byType(OutlinedButton),
       );
       final restingHeight = tester.getSize(sonarrRow).height;
-      expect(restingHeight, greaterThanOrEqualTo(92));
+      // Shelf logo results are line rows, not the former vertical cards.
+      expect(restingHeight, 64);
 
       await _pumpOnlineLogo(tester);
       expect(transport.requests, [_indexUri, _logoUri('sonarr')]);
@@ -2341,7 +2506,7 @@ void main() {
       await app.tap('Abonnement');
       await app.waitFor(find.text('Mon serveur'));
       await _expectRenderedMemoryLogo(tester, imageBytes);
-      expect(find.byIcon(Icons.movie_outlined), findsOneWidget);
+      expect(_netflixIcon, findsOneWidget);
       await app.tap('Retour');
       await app.tap('Retour');
       await app.waitFor(find.text('Décembre 2026'));
@@ -2948,7 +3113,7 @@ void main() {
       expect(find.text('Changer le montant'), findsOneWidget);
       expect(find.text('Arrêter la récurrence'), findsOneWidget);
       expect(
-        find.widgetWithText(HaloPrimaryButton, 'Corriger ce montant'),
+        find.widgetWithText(TextButton, 'Corriger ce montant'),
         findsOneWidget,
       );
       expect(
@@ -2987,6 +3152,8 @@ void main() {
         tester.getSemantics(corrected).flagsCollection.isLiveRegion,
         isTrue,
       );
+      await tester.pump(const Duration(seconds: 3));
+      expect(corrected, findsNothing);
       expect(
         Focus.of(tester.element(find.text('Salle de sport'))).hasPrimaryFocus,
         isTrue,
@@ -2998,7 +3165,7 @@ void main() {
       expect(find.text('9,00\u00a0€'), findsNWidgets(2));
       expect(find.text('Salle de sport'), findsOneWidget);
       expect(
-        Focus.of(tester.element(find.text('Janvier 2026'))).hasPrimaryFocus,
+        Focus.of(tester.element(find.text('Salle de sport'))).hasPrimaryFocus,
         isTrue,
       );
 
@@ -3399,8 +3566,7 @@ void main() {
       await tester.pumpAndSettle();
       app.expectFold('0,00\u00a0€');
       expect(
-        Theme.of(tester.element(find.text('Total du mois en cours')))
-            .brightness,
+        Theme.of(tester.element(find.text('Total du mois'))).brightness,
         brightness,
       );
 
@@ -3474,7 +3640,7 @@ void main() {
     }, brightness: brightness);
   }
 
-  _flowTest('applies, follows, and remembers the Halo theme across routes', (
+  _flowTest('applies, follows, and remembers the Shelf theme across routes', (
     app,
   ) async {
     final tester = app.tester;
@@ -3496,10 +3662,7 @@ void main() {
       await app.tap('Retour');
       expect(find.text('Décembre 2026'), findsOneWidget);
       expect(_visiblePaper(tester), paper);
-      expect(
-        Focus.of(tester.element(find.text('Réglages'))).hasPrimaryFocus,
-        isTrue,
-      );
+      expect(_settingsFocused(tester), isTrue);
 
       await app.tap('Ajouter une dépense');
       expect(find.text('Type de dépense'), findsOneWidget);
@@ -3690,6 +3853,12 @@ void main() {
       ThemeMode.dark,
     );
 
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    expect(
+      Focus.of(tester.element(find.text('Droite'))).hasPrimaryFocus,
+      isTrue,
+    );
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.pump();
     expect(
@@ -4158,7 +4327,11 @@ class _Flow {
   }
 
   Future<void> press(String label) async {
-    final finder = find.text(label);
+    final finder = switch (label) {
+      'Ajouter une dépense' => _addButton,
+      'Réglages' => _settingsButton,
+      _ => find.text(label),
+    };
     await tester.ensureVisible(finder);
     await tester.tap(finder);
   }
@@ -4249,9 +4422,13 @@ class _Flow {
       final action = _deleteDialogAction(label);
       expect(action.hitTestable(), findsOneWidget);
       expect(tester.getSize(action).width, greaterThanOrEqualTo(44));
-      expect(tester.getSize(action).height, greaterThanOrEqualTo(44));
+      expect(tester.getSize(action).height, greaterThanOrEqualTo(52));
       expect(tester.getRect(action).bottom, lessThanOrEqualTo(safeBottom));
     }
+    expect(
+      tester.getRect(_deleteDialogAction('Annuler')).bottom,
+      lessThan(tester.getRect(_deleteDialogAction(_deleteLabel)).top),
+    );
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
     expect(find.text(_deleteTitle), findsNothing);
@@ -4262,9 +4439,10 @@ class _Flow {
 
   void expectFold(String amount) {
     expect(find.text('Décembre 2026').hitTestable(), findsOneWidget);
-    expect(find.text('Total du mois en cours').hitTestable(), findsOneWidget);
+    expect(find.text('Total du mois').hitTestable(), findsOneWidget);
+    expect(find.bySemanticsLabel('Total du mois en cours'), findsOneWidget);
     expect(find.text(amount).hitTestable(), findsWidgets);
-    expect(find.text('Ajouter une dépense').hitTestable(), findsOneWidget);
+    expect(_addButton.hitTestable(), findsOneWidget);
   }
 
   void expectDetail(

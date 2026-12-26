@@ -152,7 +152,7 @@ class _EditPaymentPageState extends State<EditPaymentPage> {
             ),
           ),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 14),
         PaymentProperties(
           rows: [
             PaymentProperty(label: 'Type', value: _typeLabel),
@@ -170,7 +170,7 @@ class _EditPaymentPageState extends State<EditPaymentPage> {
             ),
           ],
         ),
-        const SizedBox(height: 17),
+        const SizedBox(height: 14),
         if (_saveFailed) ...[
           Semantics(
             liveRegion: true,

@@ -44,8 +44,9 @@ class _SourceLogoPickerPageState extends State<SourceLogoPickerPage> {
   late final Future<SourceLogoCatalog> _catalog = SourceLogoCatalog.load(
     widget.bundle,
   );
-  late final Future<DashboardIconCatalog>? _onlineFuture =
-      widget.dashboardIconsClient?.load();
+  late final Future<DashboardIconCatalog>? _onlineFuture = widget
+      .dashboardIconsClient
+      ?.load();
   DashboardIconCatalog? _online;
   Object? _onlineError;
   DashboardIcon? _downloading;
@@ -250,8 +251,9 @@ class _SourceLogoPickerPageState extends State<SourceLogoPickerPage> {
                   onChanged: (_) => setState(() => _failedDownload = null),
                 ),
                 const SizedBox(height: 8),
-                HaloTextButton(
+                PaymentChoice(
                   label: 'Crédits des logos',
+                  layout: PaymentChoiceLayout.line,
                   onPressed: _openCredits,
                 ),
                 const SizedBox(height: 12),
@@ -291,7 +293,10 @@ class _SourceLogoPickerPageState extends State<SourceLogoPickerPage> {
                   'Impossible de télécharger le logo. Vous pouvez enregistrer la source sans logo.',
                   failed: true,
                 ),
-                HaloTextButton(label: 'Réessayer', onPressed: () => _download(failed)),
+                HaloTextButton(
+                  label: 'Réessayer',
+                  onPressed: () => _download(failed),
+                ),
               ],
             ),
     );
@@ -369,13 +374,18 @@ class _SourceLogoPickerPageState extends State<SourceLogoPickerPage> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _resultsStatus(results, name: (result) => result.name, capped: false),
+            _resultsStatus(
+              results,
+              name: (result) => result.name,
+              capped: false,
+            ),
             if (results.isNotEmpty) ...[
               const SizedBox(height: 10),
               for (final result in results)
                 _wrapChoice(
                   PaymentChoice(
                     label: result.name,
+                    layout: PaymentChoiceLayout.line,
                     image: SourceLogoImage(logo: result.logo),
                     onPressed: () =>
                         _pop(SourceLogoSelection(result.logo.id, null)),
@@ -411,12 +421,9 @@ class _SourceLogoPickerPageState extends State<SourceLogoPickerPage> {
 
   Widget _wrapChoice(Widget choice) {
     final busy = _downloading != null;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: IgnorePointer(
-        ignoring: busy,
-        child: ExcludeFocus(excluding: busy, child: choice),
-      ),
+    return IgnorePointer(
+      ignoring: busy,
+      child: ExcludeFocus(excluding: busy, child: choice),
     );
   }
 }
@@ -519,8 +526,9 @@ class _RemoteLogoChoiceState extends State<_RemoteLogoChoice> {
     };
     return PaymentChoice(
       label: widget.icon.name,
+      layout: PaymentChoiceLayout.line,
       image: bytes == null
-          ? const SizedBox.square(dimension: 26)
+          ? const SizedBox.square(dimension: SourceLogoImage.size)
           : SourceLogoBytesImage(bytes),
       onPressed: () => widget.onSelect(widget.icon, _preview),
     );

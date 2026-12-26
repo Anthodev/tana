@@ -106,33 +106,61 @@ final class _CatalogEntry {
 }
 
 class SourceLogoImage extends StatelessWidget {
-  const SourceLogoImage({super.key, required this.logo});
+  const SourceLogoImage({
+    super.key,
+    required this.logo,
+    this.fallback,
+    this.onUnavailable,
+  });
 
   final SourceLogo logo;
+  final Widget? fallback;
+  final VoidCallback? onUnavailable;
 
-  static const size = 26.0;
+  static const size = 40.0;
+  static const _imageSize = 30.0;
 
   static Widget? resolve({
     required PaymentStore store,
     required String? id,
     Uint8List? bytes,
+    Future<Uint8List?>? storedBytes,
+    Widget? fallback,
+    VoidCallback? onUnavailable,
   }) {
     final bundled = SourceLogo.fromId(id);
-    if (bundled != null) return SourceLogoImage(logo: bundled);
+    if (bundled != null) {
+      return SourceLogoImage(
+        logo: bundled,
+        fallback: fallback,
+        onUnavailable: onUnavailable,
+      );
+    }
     if (id == null || !DashboardIcon.isStoredId(id)) return null;
-    if (bytes != null) return SourceLogoBytesImage(bytes);
-    return _StoredSourceLogoImage(key: ValueKey((store, id)), store: store, id: id);
+    if (bytes != null) {
+      return SourceLogoBytesImage(
+        bytes,
+        fallback: fallback,
+        onUnavailable: onUnavailable,
+      );
+    }
+    return _StoredSourceLogoImage(
+      key: ValueKey((store, id, storedBytes)),
+      store: store,
+      id: id,
+      storedBytes: storedBytes,
+      fallback: fallback,
+      onUnavailable: onUnavailable,
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    return Image.asset(
-      logo.assetKey,
-      width: size,
-      height: size,
-      fit: BoxFit.contain,
-      excludeFromSemantics: true,
-      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+    return _LogoTile(
+      image: AssetImage(logo.assetKey),
+      white: logo == SourceLogo.debian,
+      fallback: fallback,
+      onUnavailable: onUnavailable,
     );
   }
 }
@@ -142,17 +170,25 @@ class _StoredSourceLogoImage extends StatefulWidget {
     required super.key,
     required this.store,
     required this.id,
+    required this.storedBytes,
+    required this.fallback,
+    required this.onUnavailable,
   });
 
   final PaymentStore store;
   final String id;
+  final Future<Uint8List?>? storedBytes;
+  final Widget? fallback;
+  final VoidCallback? onUnavailable;
 
   @override
   State<_StoredSourceLogoImage> createState() => _StoredSourceLogoImageState();
 }
 
 class _StoredSourceLogoImageState extends State<_StoredSourceLogoImage> {
-  late final Future<Uint8List?> _bytes = widget.store.loadSourceLogo(widget.id);
+  late final Future<Uint8List?> _bytes =
+      widget.storedBytes ??
+      Future.sync(() => widget.store.loadSourceLogo(widget.id));
 
   @override
   Widget build(BuildContext context) => SizedBox.square(
@@ -160,35 +196,103 @@ class _StoredSourceLogoImageState extends State<_StoredSourceLogoImage> {
     child: FutureBuilder<Uint8List?>(
       future: _bytes,
       builder: (context, snapshot) => switch (snapshot.data) {
-        final bytes? => SourceLogoBytesImage(bytes),
-        null => const SizedBox.shrink(),
+        final bytes? => SourceLogoBytesImage(
+          bytes,
+          fallback: widget.fallback,
+          onUnavailable: widget.onUnavailable,
+        ),
+        null when snapshot.connectionState == ConnectionState.done =>
+          _unavailable(context, widget.fallback, widget.onUnavailable),
+        null => widget.fallback ?? const SizedBox.shrink(),
       },
     ),
   );
 }
 
-/// Decorative 26 px image of already-validated logo bytes.
+/// Decorative image of already-validated logo bytes.
 class SourceLogoBytesImage extends StatelessWidget {
-  const SourceLogoBytesImage(this.bytes, {super.key});
+  const SourceLogoBytesImage(
+    this.bytes, {
+    super.key,
+    this.fallback,
+    this.onUnavailable,
+  });
 
   final Uint8List bytes;
+  final Widget? fallback;
+  final VoidCallback? onUnavailable;
 
   @override
   Widget build(BuildContext context) {
-    const size = SourceLogoImage.size;
-    final pixels = (size * MediaQuery.devicePixelRatioOf(context)).ceil();
-    return Image(
+    final pixels =
+        (SourceLogoImage._imageSize * MediaQuery.devicePixelRatioOf(context))
+            .ceil();
+    return _LogoTile(
       image: ResizeImage(
         MemoryImage(bytes),
         width: pixels,
         height: pixels,
         policy: ResizeImagePolicy.fit,
       ),
-      width: size,
-      height: size,
-      fit: BoxFit.contain,
-      excludeFromSemantics: true,
-      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+      fallback: fallback,
+      onUnavailable: onUnavailable,
     );
   }
+}
+
+class _LogoTile extends StatelessWidget {
+  const _LogoTile({
+    required this.image,
+    required this.fallback,
+    required this.onUnavailable,
+    this.white = false,
+  });
+
+  final ImageProvider image;
+  final Widget? fallback;
+  final VoidCallback? onUnavailable;
+  final bool white;
+
+  @override
+  Widget build(BuildContext context) {
+    final placeholder = fallback ?? const SizedBox.shrink();
+    return SizedBox.square(
+      dimension: SourceLogoImage.size,
+      child: Image(
+        image: image,
+        width: SourceLogoImage._imageSize,
+        height: SourceLogoImage._imageSize,
+        fit: BoxFit.contain,
+        excludeFromSemantics: true,
+        errorBuilder: (context, _, _) =>
+            _unavailable(context, placeholder, onUnavailable),
+        frameBuilder: (context, child, frame, _) {
+          if (frame == null) return placeholder;
+          return DecoratedBox(
+            decoration: BoxDecoration(
+              color: white || Theme.of(context).brightness == Brightness.dark
+                  ? Colors.white
+                  : null,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Center(child: child),
+          );
+        },
+      ),
+    );
+  }
+}
+
+Widget _unavailable(
+  BuildContext context,
+  Widget? fallback,
+  VoidCallback? notify,
+) {
+  // Both image and storage failures arrive during build, unlike a pending frame.
+  if (notify != null) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (context.mounted) notify();
+    });
+  }
+  return fallback ?? const SizedBox.shrink();
 }
