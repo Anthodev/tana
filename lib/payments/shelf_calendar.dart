@@ -61,14 +61,8 @@ class _CalendarState extends State<_Calendar> {
       for (final entry in [...data.expenses, ...data.preorders]) {
         (entries[entry.date.day] ??= []).add(entry);
       }
-      // Preorders and one-offs share the payments table. Restore its save
-      // order on ties; recurring series follow, as in PaymentStore.readMonth.
       for (final day in entries.values) {
-        day.sort((a, b) {
-          if (a is Payment && b is RecurringOccurrence) return -1;
-          if (a is RecurringOccurrence && b is Payment) return 1;
-          return a.id.compareTo(b.id);
-        });
+        day.sort(compareLedgerExpenses);
       }
     }
     final anchor =
@@ -338,7 +332,7 @@ String _dayLabel(
   final strings = context.l10n;
   final locale = Localizations.localeOf(context);
   final names = entries
-      .map((e) => strings.dayEntryLabel(_typeOf(e).label(strings), e.name))
+      .map((e) => strings.dayEntryLabel(_entryLabel(e, strings), e.name))
       .join(', ');
   final counted = entries.where((e) => include || !_preorder(e));
   final amount = counted.isEmpty

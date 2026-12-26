@@ -114,6 +114,11 @@ class _MainAppState extends State<MainApp> {
                     now: widget.now,
                     onChanged: onChanged,
                   ),
+                  InstallmentOccurrence() => InstallmentDetailPage(
+                    occurrence: expense,
+                    store: store,
+                    onChanged: onChanged,
+                  ),
                 },
               ),
             );

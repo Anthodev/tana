@@ -1,5 +1,17 @@
 import 'dart:math' as math;
 
+/// The [anchorDay] clamped to the last day of the given month.
+///
+/// [month] may be outside 1–12; [DateTime.utc] normalizes it, so callers can
+/// pass a month offset from an initial month.
+DateTime anchoredDateInMonth(int year, int month, int anchorDay) {
+  return DateTime.utc(
+    year,
+    month,
+    math.min(anchorDay, DateTime.utc(year, month + 1, 0).day),
+  );
+}
+
 enum RecurringKind { payment, subscription }
 
 enum RecurrenceCadence { monthly, yearly }
@@ -95,11 +107,7 @@ class RecurringCharge {
       return null;
     }
 
-    return DateTime.utc(
-      year,
-      monthNumber,
-      math.min(firstChargeOn.day, DateTime.utc(year, monthNumber + 1, 0).day),
-    );
+    return anchoredDateInMonth(year, monthNumber, firstChargeOn.day);
   }
 
   static DateTime? _civilDate(DateTime? date) =>

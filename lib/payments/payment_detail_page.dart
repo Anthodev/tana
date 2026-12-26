@@ -7,6 +7,7 @@ import '../halo/status_announcement.dart';
 import '../l10n/l10n.dart';
 import 'edit_payment_page.dart';
 import 'expense_icon.dart';
+import 'installment_schedule_view.dart';
 import 'payment.dart';
 import 'payment_format.dart';
 import 'payment_page_parts.dart';
@@ -33,30 +34,19 @@ class PaymentDetailPage extends StatefulWidget {
   State<PaymentDetailPage> createState() => _PaymentDetailPageState();
 }
 
-class _PaymentDetailPageState extends State<PaymentDetailPage> {
-  final _titleFocus = FocusNode(debugLabel: 'payment-detail-title');
-  final _deleteErrorKey = GlobalKey();
+class _PaymentDetailPageState extends _DeletableDetailState<PaymentDetailPage> {
   late Payment _payment;
   bool _editOpen = false;
   bool _saved = false;
-  bool _deleting = false;
-  bool _deleteFailed = false;
 
   @override
   void initState() {
     super.initState();
     _payment = widget.payment;
-    _titleFocus.requestFocus();
-  }
-
-  @override
-  void dispose() {
-    _titleFocus.dispose();
-    super.dispose();
   }
 
   Future<void> _edit() async {
-    if (_editOpen || _deleting) return;
+    if (_busy) return;
     _editOpen = true;
     final Payment? updated;
     try {
@@ -83,65 +73,8 @@ class _PaymentDetailPageState extends State<PaymentDetailPage> {
     }
   }
 
-  void _back() {
-    if (_editOpen || _deleting || ModalRoute.of(context)?.isCurrent != true) {
-      return;
-    }
-    Navigator.of(context).pop<void>();
-  }
-
-  Future<void> _delete() async {
-    if (_editOpen || _deleting) return;
-    setState(() => _deleting = true);
-
-    void respond(BuildContext dialogContext, bool confirmed) {
-      if (ModalRoute.of(dialogContext)?.isCurrent == true) {
-        Navigator.of(dialogContext).pop(confirmed);
-      }
-    }
-
-    final confirmed = await showDialog<bool>(
-      context: context,
-      requestFocus: true,
-      barrierColor: const Color(0x88080d24),
-      builder: (context) => PaymentDeleteDialog(
-        title: context.l10n.deletePaymentTitle,
-        message: Text(context.l10n.deletePaymentMessage),
-        onResponse: (confirmed) => respond(context, confirmed),
-      ),
-    );
-    if (!mounted) return;
-    _titleFocus.requestFocus();
-    if (confirmed != true) {
-      setState(() => _deleting = false);
-      return;
-    }
-    if (_deleteFailed) setState(() => _deleteFailed = false);
-
-    try {
-      await widget.store.deletePayment(_payment.id);
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _deleting = false;
-        _deleteFailed = true;
-      });
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        final errorContext = _deleteErrorKey.currentContext;
-        if (errorContext != null &&
-            ModalRoute.of(errorContext)?.isCurrent == true) {
-          Scrollable.ensureVisible(
-            errorContext,
-            alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
-          );
-        }
-      });
-      return;
-    }
-    if (!mounted) return;
-    await widget.onChanged();
-    if (mounted) Navigator.of(context).pop<void>();
-  }
+  @override
+  bool get _busy => _editOpen || _deleting;
 
   @override
   Widget build(BuildContext context) => PopScope<void>(
@@ -196,30 +129,220 @@ class _PaymentDetailPageState extends State<PaymentDetailPage> {
             expand: true,
           ),
           const SizedBox(height: 14),
-          SizedBox(
-            width: double.infinity,
-            child: TextButton(
-              style: paymentActionStyle(context, destructive: true),
-              onPressed: _deleting ? null : _delete,
-              child: Text(strings.delete),
-            ),
+          _deleteAction(
+            label: strings.delete,
+            title: (l10n) => l10n.deletePaymentTitle,
+            message: (l10n) => l10n.deletePaymentMessage,
+            error: strings.paymentDeleteError,
+            remove: () => widget.store.deletePayment(_payment.id),
+            onChanged: widget.onChanged,
           ),
-          if (_deleteFailed)
-            Padding(
-              padding: const EdgeInsets.only(top: 10),
-              child: Semantics(
-                key: _deleteErrorKey,
-                container: true,
-                liveRegion: true,
-                child: Text(
-                  strings.paymentDeleteError,
-                  style: TextStyle(color: colors.error),
-                ),
-              ),
-            ),
         ],
       ),
     );
+  }
+}
+
+class InstallmentDetailPage extends StatefulWidget {
+  const InstallmentDetailPage({
+    super.key,
+    required this.occurrence,
+    required this.store,
+    required this.onChanged,
+  });
+
+  final InstallmentOccurrence occurrence;
+  final PaymentStore store;
+  final Future<void> Function() onChanged;
+
+  @override
+  State<InstallmentDetailPage> createState() => _InstallmentDetailPageState();
+}
+
+class _InstallmentDetailPageState
+    extends _DeletableDetailState<InstallmentDetailPage> {
+  @override
+  Widget build(BuildContext context) {
+    final strings = context.l10n;
+    final locale = Localizations.localeOf(context);
+    final occurrence = widget.occurrence;
+    final purchase = occurrence.purchase;
+    final schedule = purchase.schedule;
+    final sourceName = purchase.sourceName;
+    final number = occurrence.due.number;
+    return PopScope<void>(
+      canPop: !_deleting,
+      child: PaymentPageLayout(
+        onBack: _deleting ? null : _back,
+        sliverContent: true,
+        child: InstallmentScheduleView(
+          schedule: schedule,
+          selectedNumber: number,
+          header: _DetailContent(
+            eyebrow: strings.installmentNumber(number, schedule.count),
+            expense: occurrence,
+            store: widget.store,
+            titleFocus: _titleFocus,
+            rows: [
+              if (sourceName != null && sourceName != purchase.name)
+                PaymentProperty(label: strings.source, value: sourceName),
+              PaymentProperty(
+                label: strings.dueDate,
+                value: formatPaymentLongDate(occurrence.date, locale),
+              ),
+              PaymentProperty(
+                label: strings.purchaseTotal,
+                value: formatPaymentAmount(
+                  BigInt.from(schedule.totalCents),
+                  locale,
+                ),
+              ),
+              PaymentProperty(
+                label: strings.installmentCount,
+                value: schedule.count.toString(),
+              ),
+              PaymentProperty(
+                label: strings.firstInstallmentDate,
+                value: formatPaymentLongDate(schedule.firstPaymentOn, locale),
+              ),
+            ],
+          ),
+          footer: _deleteAction(
+            label: strings.deletePurchase,
+            title: (l10n) => l10n.deletePurchaseTitle,
+            message: (l10n) => l10n.deletePurchaseMessage,
+            error: strings.deletePurchaseFailed,
+            remove: () => widget.store.deleteInstallmentPurchase(purchase.id),
+            onChanged: widget.onChanged,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+abstract class _DeletableDetailState<T extends StatefulWidget> extends State<T> {
+  final _titleFocus = FocusNode(debugLabel: 'payment-detail-title');
+  final _deleteErrorKey = GlobalKey();
+  bool _deleting = false;
+  bool _deleteFailed = false;
+
+  bool get _busy => _deleting;
+
+  @override
+  void initState() {
+    super.initState();
+    _titleFocus.requestFocus();
+  }
+
+  @override
+  void dispose() {
+    _titleFocus.dispose();
+    super.dispose();
+  }
+
+  void _back() {
+    if (_busy || ModalRoute.of(context)?.isCurrent != true) return;
+    Navigator.of(context).pop<void>();
+  }
+
+  Widget _deleteAction({
+    required String label,
+    required String Function(AppLocalizations) title,
+    required String Function(AppLocalizations) message,
+    required String error,
+    required Future<void> Function() remove,
+    required Future<void> Function() onChanged,
+  }) => Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      TextButton(
+        style: paymentActionStyle(context, destructive: true),
+        onPressed: _deleting
+            ? null
+            : () => _delete(title, message, remove, onChanged),
+        child: Text(label),
+      ),
+      if (_deleteFailed)
+        Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: Semantics(
+            key: _deleteErrorKey,
+            container: true,
+            liveRegion: true,
+            child: Text(
+              error,
+              style: TextStyle(color: HaloColors.of(context).error),
+            ),
+          ),
+        ),
+    ],
+  );
+
+  Future<void> _delete(
+    String Function(AppLocalizations) title,
+    String Function(AppLocalizations) message,
+    Future<void> Function() remove,
+    Future<void> Function() onChanged,
+  ) async {
+    if (_busy || ModalRoute.of(context)?.isCurrent != true) return;
+    setState(() => _deleting = true);
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      requestFocus: true,
+      barrierColor: const Color(0x88080d24),
+      builder: (context) => PaymentDeleteDialog(
+        title: title(context.l10n),
+        message: Text(message(context.l10n)),
+        onResponse: (confirmed) {
+          if (ModalRoute.of(context)?.isCurrent == true) {
+            Navigator.of(context).pop(confirmed);
+          }
+        },
+      ),
+    );
+    if (!mounted) return;
+    _titleFocus.requestFocus();
+    if (confirmed != true) {
+      setState(() => _deleting = false);
+      final titleContext = _titleFocus.context;
+      if (titleContext != null && titleContext.mounted) {
+        await Scrollable.ensureVisible(
+          titleContext,
+          alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+        );
+      }
+      return;
+    }
+    if (_deleteFailed) setState(() => _deleteFailed = false);
+
+    try {
+      await remove();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _deleting = false;
+        _deleteFailed = true;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final errorContext = _deleteErrorKey.currentContext;
+        if (errorContext != null &&
+            ModalRoute.of(errorContext)?.isCurrent == true) {
+          Scrollable.ensureVisible(
+            errorContext,
+            alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+          );
+        }
+      });
+      return;
+    }
+    if (!mounted) return;
+    await onChanged();
+    if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.of(context).pop<void>();
+    }
   }
 }
 

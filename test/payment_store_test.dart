@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:tana/l10n/app_language.dart';
 import 'package:tana/payments/expense_source.dart';
+import 'package:tana/payments/installment.dart';
 import 'package:tana/payments/payment.dart';
 import 'package:tana/payments/payment_store.dart';
 import 'package:tana/payments/recurrence.dart';
@@ -1016,9 +1017,10 @@ void main() {
       date: DateTime.utc(2026, 12, 4),
     );
     await store!.close();
-    // Restore the complete v9 schema: v10 adds the add-button singleton
-    // table and v11 adds the language singleton table.
+    // Restore the complete v9 schema: v10 adds the add-button table,
+    // v11 the language table and v12 the installment purchases.
     await _withRawLedger(databasePath, (raw) async {
+      await raw.execute('DROP TABLE installment_purchases');
       await raw.execute('DROP TABLE language_preferences');
       await raw.execute('DROP TABLE add_button_preferences');
       await raw.execute('PRAGMA user_version = 9');
@@ -1041,37 +1043,134 @@ void main() {
     expect(await store!.readIncludePreorders(), isFalse);
     final month = await store!.readMonth(DateTime.utc(2026, 12));
     expect(month.expenses.single.name, 'Café');
+
+    final purchase = await store!.addInstallmentPurchase(
+      name: 'Casque',
+      schedule: InstallmentSchedule(
+        totalCents: 10000,
+        count: 3,
+        firstPaymentOn: DateTime.utc(2027, 1, 31),
+      ),
+    );
+    final january = await store!.readMonth(DateTime.utc(2027, 1));
+    expect(january.expenses.whereType<InstallmentOccurrence>().single.due, (
+      number: 1,
+      date: DateTime.utc(2027, 1, 31),
+      amountCents: 3333,
+    ));
+    final march = await store!.readMonth(DateTime.utc(2027, 3));
+    expect(march.expenses.whereType<InstallmentOccurrence>().single.due, (
+      number: 3,
+      date: DateTime.utc(2027, 3, 31),
+      amountCents: 3334,
+    ));
+    await store!.close();
+    store = null;
+    await _withRawLedger(databasePath, (raw) async {
+      expect(await _installmentRows(raw), [
+        (
+          purchase.id,
+          'Casque',
+          10000,
+          3,
+          '2027-01-31',
+          '2027-03-31',
+          null,
+          null,
+        ),
+      ]);
+      expect(await _languagePreferences(raw), isEmpty);
+    });
   });
 
-  test('v10 upgrade preserves data and defaults language to system', () async {
-    await store!.setThemeMode(ThemeMode.dark);
-    await store!.setIncludePreorders(false);
-    await store!.setAddOnLeft(true);
-    await store!.addPayment(
-      name: 'Café',
-      amountCents: 160,
-      date: DateTime.utc(2026, 12, 4),
-    );
-    await store!.close();
-    // Restore the complete v10 schema: v11 adds only this singleton table.
-    await _withRawLedger(databasePath, (raw) async {
-      await raw.execute('DROP TABLE language_preferences');
-      await raw.execute('PRAGMA user_version = 10');
-    }, readOnly: false);
+  test('upgrades v10 and v11 ledgers preserving data and language', () async {
+    for (final version in <int>[10, 11]) {
+      final path = '${tempDirectory.path}/legacy_v$version.db';
+      Future<PaymentStore> openLegacy() => PaymentStore.open(
+        factory: databaseFactoryFfi,
+        path: path,
+        now: () => clock,
+      );
 
-    Future<PaymentStore> reopen() => PaymentStore.open(
-      factory: databaseFactoryFfi,
-      path: databasePath,
-      now: () => clock,
-    );
-    store = await reopen();
-    expect(await store!.readLanguage(), AppLanguage.system);
-    expect(await store!.readThemeMode(), ThemeMode.dark);
-    expect(await store!.readIncludePreorders(), isFalse);
-    expect(await store!.readAddOnLeft(), isTrue);
-    final month = await store!.readMonth(DateTime.utc(2026, 12));
-    expect(month.expenses.single.name, 'Café');
-    expect(month.expenses.single.amountCents, 160);
+      var legacy = await openLegacy();
+      await legacy.setThemeMode(ThemeMode.dark);
+      await legacy.setIncludePreorders(false);
+      await legacy.setAddOnLeft(true);
+      await legacy.addPayment(
+        name: 'Ordinaire',
+        amountCents: 250,
+        date: DateTime.utc(2026, 12, 5),
+      );
+      await legacy.close();
+
+      // Restore the complete schema of the simulated version.
+      await _withRawLedger(path, (raw) async {
+        await raw.execute('DROP TABLE installment_purchases');
+        if (version == 10) {
+          await raw.execute('DROP TABLE language_preferences');
+        } else {
+          await raw.insert('language_preferences', <String, Object?>{
+            'id': 1,
+            'language': 'en',
+          });
+        }
+        await raw.execute('PRAGMA user_version = $version');
+      }, readOnly: false);
+
+      legacy = await openLegacy();
+      expect(
+        await legacy.readLanguage(),
+        version == 11 ? AppLanguage.en : AppLanguage.system,
+      );
+      expect(await legacy.readThemeMode(), ThemeMode.dark);
+      expect(await legacy.readIncludePreorders(), isFalse);
+      expect(await legacy.readAddOnLeft(), isTrue);
+      final december = await legacy.readMonth(DateTime.utc(2026, 12));
+      expect(december.expenses.single.name, 'Ordinaire');
+      expect(december.totalCents(includePreorders: true), BigInt.from(250));
+
+      final purchase = await legacy.addInstallmentPurchase(
+        name: 'Après v$version',
+        schedule: InstallmentSchedule(
+          totalCents: 10000,
+          count: 3,
+          firstPaymentOn: DateTime.utc(2027, 1, 31),
+        ),
+      );
+      final march = await legacy.readMonth(DateTime.utc(2027, 3));
+      final migrated = march.expenses.whereType<InstallmentOccurrence>().single;
+      expect(migrated.purchase.id, purchase.id);
+      expect(migrated.due.number, 3);
+      expect(migrated.amountCents, 3334);
+      expect(march.totalCents(includePreorders: false), BigInt.from(3334));
+      await legacy.close();
+
+      await _withRawLedger(path, (raw) async {
+        expect(await raw.getVersion(), 12);
+        expect(await _installmentRows(raw), [
+          (
+            purchase.id,
+            'Après v$version',
+            10000,
+            3,
+            '2027-01-31',
+            '2027-03-31',
+            null,
+            null,
+          ),
+        ]);
+        expect(
+          await _languagePreferences(raw),
+          version == 11 ? <String>['en'] : isEmpty,
+        );
+        final payments = await raw.query(
+          'payments',
+          columns: const <String>['name'],
+          orderBy: 'id',
+        );
+        expect(payments.map((row) => row['name']), <String>['Ordinaire']);
+      });
+    }
   });
 
   test('persists each language choice independently of the theme', () async {
@@ -2373,6 +2472,431 @@ END
       isFalse,
     );
   });
+
+  test('stores a purchase as one raw row and deletes only it', () async {
+    final fnac = await store!.createSource('Fnac');
+    final kept = await store!.addPayment(
+      name: 'Ordinaire',
+      amountCents: 100,
+      date: DateTime.utc(2026, 12, 5),
+    );
+    final schedule = InstallmentSchedule(
+      totalCents: 10000,
+      count: 3,
+      firstPaymentOn: DateTime.utc(2027, 1, 31),
+    );
+    final casque = await store!.addInstallmentPurchase(
+      name: 'Casque',
+      schedule: schedule,
+      source: fnac,
+    );
+    expect(casque.id, greaterThan(0));
+    expect(casque.name, 'Casque');
+    expect(identical(casque.schedule, schedule), isTrue);
+    expect(casque.schedule.totalCents, 10000);
+    expect(casque.schedule.count, 3);
+    expect(casque.schedule.firstPaymentOn, DateTime.utc(2027, 1, 31));
+    expect(casque.schedule.lastPaymentOn, DateTime.utc(2027, 3, 31));
+    expect(casque.sourceId, fnac.id);
+    expect(casque.sourceName, 'Fnac');
+
+    final velo = await store!.addInstallmentPurchase(
+      name: 'Vélo',
+      schedule: InstallmentSchedule(
+        totalCents: 1200,
+        count: 2,
+        firstPaymentOn: DateTime.utc(2027, 2, 28),
+      ),
+    );
+    expect(velo.sourceId, isNull);
+    expect(velo.sourceName, isNull);
+
+    // A source that does not exist in the catalog is refused by the
+    // foreign key and leaves no row behind.
+    await expectLater(
+      store!.addInstallmentPurchase(
+        name: 'Fantôme',
+        schedule: schedule,
+        source: const ExpenseSource(id: 999, name: 'Fantôme', isBuiltIn: false),
+      ),
+      throwsA(isA<DatabaseException>()),
+    );
+
+    Future<void> expectRowsAfterReopen() async {
+      await _withRawLedger(databasePath, (raw) async {
+        expect(await _installmentRows(raw), [
+          (
+            casque.id,
+            'Casque',
+            10000,
+            3,
+            '2027-01-31',
+            '2027-03-31',
+            fnac.id,
+            'Fnac',
+          ),
+          (velo.id, 'Vélo', 1200, 2, '2027-02-28', '2027-03-28', null, null),
+        ]);
+        // The purchase writes no expense, series or dated occurrence.
+        final payments = await raw.query(
+          'payments',
+          columns: const <String>['id', 'name'],
+          orderBy: 'id',
+        );
+        expect(payments, [
+          <String, Object?>{'id': kept.id, 'name': 'Ordinaire'},
+        ]);
+        expect(await raw.query('recurring_charges'), isEmpty);
+        expect(await raw.query('recurring_occurrences'), isEmpty);
+        final indexes = await raw.query(
+          'sqlite_master',
+          columns: const <String>['name'],
+          where: "type = 'index' AND tbl_name = 'installment_purchases'",
+          orderBy: 'name',
+        );
+        expect(indexes.map((row) => row['name']), <String>[
+          'installment_purchases_dates',
+          'installment_purchases_source_id',
+        ]);
+      });
+    }
+
+    await expectRowsAfterReopen();
+
+    await store!.close();
+    store = await PaymentStore.open(
+      factory: databaseFactoryFfi,
+      path: databasePath,
+      now: () => clock,
+    );
+    await expectRowsAfterReopen();
+
+    // Deleting the source clears the link but keeps the frozen name.
+    expect(await store!.deleteCustomSource(fnac.id), isTrue);
+    await _withRawLedger(databasePath, (raw) async {
+      expect(await _installmentRows(raw), [
+        (
+          casque.id,
+          'Casque',
+          10000,
+          3,
+          '2027-01-31',
+          '2027-03-31',
+          null,
+          'Fnac',
+        ),
+        (velo.id, 'Vélo', 1200, 2, '2027-02-28', '2027-03-28', null, null),
+      ]);
+    });
+
+    await store!.deleteInstallmentPurchase(casque.id);
+    await _withRawLedger(databasePath, (raw) async {
+      expect(await _installmentRows(raw), [
+        (velo.id, 'Vélo', 1200, 2, '2027-02-28', '2027-03-28', null, null),
+      ]);
+      final payments = await raw.query('payments', orderBy: 'id');
+      expect(payments.single['name'], 'Ordinaire');
+    });
+
+    await expectLater(
+      store!.deleteInstallmentPurchase(casque.id),
+      throwsA(
+        isA<StateError>().having(
+          (error) => error.message,
+          'message',
+          'Installment purchase ${casque.id} does not exist.',
+        ),
+      ),
+    );
+
+    await store!.close();
+    store = await PaymentStore.open(
+      factory: databaseFactoryFfi,
+      path: databasePath,
+      now: () => clock,
+    );
+    await store!.deleteInstallmentPurchase(velo.id);
+    await _withRawLedger(databasePath, (raw) async {
+      expect(await _installmentRows(raw), isEmpty);
+      final payments = await raw.query('payments', orderBy: 'id');
+      expect(payments.single['name'], 'Ordinaire');
+    });
+  });
+
+  test('a refused installment deletion keeps the row and can retry', () async {
+    final purchase = await store!.addInstallmentPurchase(
+      name: 'Casque',
+      schedule: InstallmentSchedule(
+        totalCents: 10000,
+        count: 3,
+        firstPaymentOn: DateTime.utc(2027, 1, 31),
+      ),
+    );
+    await _withRawLedger(databasePath, readOnly: false, (raw) async {
+      await raw.execute('''
+CREATE TRIGGER fail_installment_delete
+BEFORE DELETE ON installment_purchases
+WHEN OLD.id = ${purchase.id}
+BEGIN
+  SELECT RAISE(ABORT, 'installment delete failed');
+END
+''');
+    });
+
+    await expectLater(
+      store!.deleteInstallmentPurchase(purchase.id),
+      throwsA(
+        isA<DatabaseException>().having(
+          (error) => error.toString(),
+          'message',
+          contains('installment delete failed'),
+        ),
+      ),
+    );
+    await _withRawLedger(databasePath, (raw) async {
+      expect(await _installmentRows(raw), [
+        (
+          purchase.id,
+          'Casque',
+          10000,
+          3,
+          '2027-01-31',
+          '2027-03-31',
+          null,
+          null,
+        ),
+      ]);
+    });
+
+    await _withRawLedger(databasePath, readOnly: false, (raw) async {
+      await raw.execute('DROP TRIGGER fail_installment_delete');
+    });
+    await store!.deleteInstallmentPurchase(purchase.id);
+    await _withRawLedger(databasePath, (raw) async {
+      expect(await _installmentRows(raw), isEmpty);
+    });
+    await expectLater(
+      store!.deleteInstallmentPurchase(purchase.id),
+      throwsStateError,
+    );
+  });
+
+  test(
+    'projects one installment per month across reopen and deletion',
+    () async {
+      clock = DateTime(2027, 2, 15);
+      final fnac = await store!.createSource('Fnac');
+      final purchase = await store!.addInstallmentPurchase(
+        name: 'Casque',
+        schedule: InstallmentSchedule(
+          totalCents: 10000,
+          count: 3,
+          firstPaymentOn: DateTime.utc(2027, 1, 31),
+        ),
+        source: fnac,
+      );
+      await store!.close();
+      store = await PaymentStore.open(
+        factory: databaseFactoryFfi,
+        path: databasePath,
+        now: () => clock,
+      );
+
+      // Read out of order: only the displayed month's installment counts.
+      final byMonth = <int, MonthExpenses>{};
+      for (final month in [3, 12, 4, 1, 2]) {
+        final year = month == 12 ? 2026 : 2027;
+        byMonth[month] = await store!.readMonth(DateTime.utc(year, month));
+      }
+      expect(
+        [
+          for (final month in [12, 1, 2, 3, 4])
+            byMonth[month]!.totalCents(includePreorders: false),
+        ],
+        [
+          BigInt.zero,
+          BigInt.from(3333),
+          BigInt.from(3333),
+          BigInt.from(3334),
+          BigInt.zero,
+        ],
+      );
+      for (final (month, number, day, amount) in [
+        (1, 1, 31, 3333),
+        (2, 2, 28, 3333),
+        (3, 3, 31, 3334),
+      ]) {
+        final occurrence = byMonth[month]!.expenses
+            .whereType<InstallmentOccurrence>()
+            .single;
+        expect(occurrence.purchase.id, purchase.id);
+        expect(occurrence.id, purchase.id);
+        expect(occurrence.name, 'Casque');
+        expect(occurrence.purchase.sourceId, fnac.id);
+        expect(occurrence.purchase.sourceName, 'Fnac');
+        expect(occurrence.due, (
+          number: number,
+          date: DateTime.utc(2027, month, day),
+          amountCents: amount,
+        ));
+        expect(occurrence.date, DateTime.utc(2027, month, day));
+        expect(occurrence.amountCents, amount);
+      }
+      expect(byMonth[12]!.expenses, isEmpty);
+      expect(byMonth[4]!.expenses, isEmpty);
+
+      // Same-day order: payment, recurring occurrence, then installment.
+      final february28 = DateTime.utc(2027, 2, 28);
+      final payment = await store!.addPayment(
+        name: 'Ordinaire',
+        amountCents: 200,
+        date: february28,
+      );
+      final series = await store!.addRecurringCharge(
+        kind: RecurringKind.payment,
+        name: 'Série',
+        amountCents: 300,
+        cadence: RecurrenceCadence.monthly,
+        firstChargeOn: february28,
+      );
+      await store!.addPayment(
+        name: 'Précommande',
+        amountCents: 400,
+        date: february28,
+        isPreorder: true,
+      );
+      final february = await store!.readMonth(DateTime.utc(2027, 2));
+      expect(february.expenses.map((expense) => expense.runtimeType), <Type>[
+        Payment,
+        RecurringOccurrence,
+        InstallmentOccurrence,
+      ]);
+      // Equal ids across the three tables: rank, not id, decides this order.
+      expect(payment.id, purchase.id);
+      expect(series.id, purchase.id);
+      expect(
+        february.expenses.map((expense) => expense.id),
+        <int>[payment.id, series.id, purchase.id],
+      );
+      expect(february.totalCents(includePreorders: false), BigInt.from(3833));
+      expect(february.totalCents(includePreorders: true), BigInt.from(4233));
+      expect(february.preorders.single.amountCents, 400);
+
+      // Past months stay readable after the last installment and after the
+      // linked source is deleted (frozen name, cleared link).
+      clock = DateTime(2027, 4, 15);
+      final marchAgain = await store!.readMonth(DateTime.utc(2027, 3));
+      expect(
+        marchAgain.expenses
+            .whereType<InstallmentOccurrence>()
+            .single
+            .due
+            .number,
+        3,
+      );
+      expect(await store!.deleteCustomSource(fnac.id), isTrue);
+      final unlinked = (await store!.readMonth(DateTime.utc(2027, 3))).expenses
+          .whereType<InstallmentOccurrence>()
+          .single;
+      expect(unlinked.purchase.sourceId, isNull);
+      expect(unlinked.purchase.sourceName, 'Fnac');
+      expect(unlinked.name, 'Casque');
+
+      await store!.deleteInstallmentPurchase(purchase.id);
+      await store!.close();
+      store = await PaymentStore.open(
+        factory: databaseFactoryFfi,
+        path: databasePath,
+        now: () => clock,
+      );
+      for (final month in [1, 2, 3]) {
+        expect(
+          (await store!.readMonth(DateTime.utc(2027, month))).expenses
+              .whereType<InstallmentOccurrence>(),
+          isEmpty,
+        );
+      }
+      final januaryAfter = await store!.readMonth(DateTime.utc(2027, 1));
+      expect(januaryAfter.expenses, isEmpty);
+      expect(januaryAfter.totalCents(includePreorders: false), BigInt.zero);
+      final februaryAfter = await store!.readMonth(DateTime.utc(2027, 2));
+      expect(februaryAfter.totalCents(includePreorders: false), BigInt.from(500));
+      expect(februaryAfter.totalCents(includePreorders: true), BigInt.from(900));
+      final marchAfter = await store!.readMonth(DateTime.utc(2027, 3));
+      expect(marchAfter.expenses.map((expense) => expense.name), <String>['Série']);
+      expect(marchAfter.totalCents(includePreorders: false), BigInt.from(300));
+      await expectLater(
+        store!.deleteInstallmentPurchase(purchase.id),
+        throwsStateError,
+      );
+    },
+  );
+
+  test(
+    'fails a month whose stored installment bounds are inconsistent',
+    () async {
+      await _withRawLedger(databasePath, readOnly: false, (raw) async {
+        await raw.insert('installment_purchases', <String, Object?>{
+          'name': 'Bornes fausses',
+          'total_cents': 10000,
+          'installment_count': 2,
+          'first_payment_on': '2027-01-31',
+          // The schedule derives 2027-02-28; March matches only the stored end.
+          'last_payment_on': '2027-04-30',
+        });
+      });
+      await expectLater(
+        store!.readMonth(DateTime.utc(2027, 3)),
+        throwsA(
+          isA<StateError>().having(
+            (error) => error.message,
+            'message',
+            contains('inconsistent dates'),
+          ),
+        ),
+      );
+    },
+  );
+}
+
+Future<List<(int, String, int, int, String, String, int?, String?)>>
+_installmentRows(Database raw) async {
+  final rows = await raw.query(
+    'installment_purchases',
+    columns: const <String>[
+      'id',
+      'name',
+      'total_cents',
+      'installment_count',
+      'first_payment_on',
+      'last_payment_on',
+      'source_id',
+      'source_name',
+    ],
+    orderBy: 'id',
+  );
+  return <(int, String, int, int, String, String, int?, String?)>[
+    for (final row in rows)
+      (
+        row['id'] as int,
+        row['name'] as String,
+        row['total_cents'] as int,
+        row['installment_count'] as int,
+        row['first_payment_on'] as String,
+        row['last_payment_on'] as String,
+        row['source_id'] as int?,
+        row['source_name'] as String?,
+      ),
+  ];
+}
+
+Future<List<String>> _languagePreferences(Database raw) async {
+  final rows = await raw.query(
+    'language_preferences',
+    columns: const <String>['language'],
+    orderBy: 'id',
+  );
+  return <String>[for (final row in rows) row['language'] as String];
 }
 
 Future<void> _createLegacyDatabase({

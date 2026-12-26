@@ -25,6 +25,13 @@ _EntryType _typeOf(LedgerExpense entry) => switch (entry) {
   _ => _EntryType.payment,
 };
 
+String _entryLabel(LedgerExpense entry, AppLocalizations strings) =>
+    switch (entry) {
+      InstallmentOccurrence(:final due, :final purchase) =>
+        strings.installmentNumber(due.number, purchase.schedule.count),
+      _ => _typeOf(entry).label(strings),
+    };
+
 typedef _OpenEntry = void Function(LedgerExpense entry, FocusNode opener);
 
 // A committed change temporarily unmounts the list during the month read.
@@ -205,7 +212,7 @@ class _EntryRow extends StatelessWidget {
     final date = formatPaymentLongDate(entry.date, locale);
     final kind = _typeOf(entry);
     final pre = kind == _EntryType.preorder;
-    final type = kind.label(strings);
+    final type = _entryLabel(entry, strings);
     final secondary = TextStyle(
       color: colors.muted,
       fontSize: 13,
