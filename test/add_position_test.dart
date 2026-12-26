@@ -7,16 +7,23 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tana/halo/halo.dart';
 import 'package:tana/l10n/app_language.dart';
 import 'package:tana/l10n/l10n.dart';
+import 'package:tana/payments/payment.dart';
 import 'package:tana/settings/settings_page.dart';
 
 const _position = 'Position du bouton d’ajout';
-const _include = 'Inclure les précommandes dans le total';
+const _withPreorders = 'Avec précommandes';
+const _withoutPreorders = 'Sans précommandes';
+const _splitByDate = 'À ce jour et à venir';
+const _splitRuleHelp =
+    'Pour changer cette règle, choisissez d’abord le total avec ou sans précommandes.';
 
 Future<void> _openSettings(
   WidgetTester tester, {
   required Future<bool> Function() read,
   required Future<void> Function(bool) save,
   ThemeMode mode = ThemeMode.light,
+  LedgerPreferences preferences = defaultLedgerPreferences,
+  Future<void> Function(LedgerPreferences preferences)? onPreferences,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
@@ -27,8 +34,8 @@ Future<void> _openSettings(
       darkTheme: HaloTheme.dark,
       themeMode: mode,
       home: SettingsPage(
-        includePreorders: true,
-        onCommit: (_) async {},
+        preferences: preferences,
+        onCommit: onPreferences ?? (_) async {},
         themeMode: AlwaysStoppedAnimation(mode),
         onThemeCommit: (_) async {},
         language: const AlwaysStoppedAnimation(AppLanguage.fr),
@@ -40,6 +47,22 @@ Future<void> _openSettings(
     ),
   );
   await tester.pumpAndSettle();
+}
+
+bool _focused(WidgetTester tester, String label) =>
+    Focus.of(tester.element(find.text(label))).hasPrimaryFocus;
+
+void _expectTotal(WidgetTester tester, String checked) {
+  CheckedState state(String label) => tester
+      .getSemantics(find.bySemanticsLabel(label))
+      .flagsCollection
+      .isChecked;
+  for (final label in [_withPreorders, _withoutPreorders, _splitByDate]) {
+    expect(
+      state(label),
+      label == checked ? CheckedState.isTrue : CheckedState.isFalse,
+    );
+  }
 }
 
 void _expectPosition(WidgetTester tester, {required bool left}) {
@@ -99,6 +122,7 @@ void main() {
         SemanticsRole.radioGroup,
       );
       _expectPosition(tester, left: false);
+      _expectTotal(tester, _withPreorders);
       Future<void> key(LogicalKeyboardKey key) async {
         await tester.sendKeyEvent(key);
         await tester.pumpAndSettle();
@@ -126,8 +150,11 @@ void main() {
       _expectPosition(tester, left: true);
       expect(error, findsNothing);
       expect(focused('Gauche'), isTrue);
+      _expectTotal(tester, _withPreorders);
       await key(LogicalKeyboardKey.tab);
-      expect(focused(_include), isTrue);
+      await tester.ensureVisible(find.text(_withPreorders));
+      await tester.pumpAndSettle();
+      expect(focused(_withPreorders), isTrue);
     },
   );
 
@@ -177,4 +204,66 @@ void main() {
     expect(find.text('Retour').hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'total display persists choices, keeps the split rule and rolls back on failure',
+    (tester) async {
+      final writes = <LedgerPreferences>[];
+      var failNext = false;
+      await _openSettings(
+        tester,
+        read: () async => false,
+        save: (_) async {},
+        onPreferences: (preferences) async {
+          writes.add(preferences);
+          if (failNext) {
+            failNext = false;
+            throw StateError('write');
+          }
+        },
+      );
+      _expectTotal(tester, _withPreorders);
+
+      Future<void> tapLabel(String label) async {
+        await tester.ensureVisible(find.text(label));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+      }
+
+      await tapLabel(_withoutPreorders);
+      expect(writes, [(includePreorders: false, splitTotal: false)]);
+      _expectTotal(tester, _withoutPreorders);
+      expect(find.text('Précommandes du mois exclues.'), findsNothing);
+      expect(find.text(_splitRuleHelp), findsNothing);
+
+      await tapLabel(_splitByDate);
+      expect(writes, [
+        (includePreorders: false, splitTotal: false),
+        (includePreorders: false, splitTotal: true),
+      ]);
+      _expectTotal(tester, _splitByDate);
+      expect(find.text('Précommandes du mois exclues.'), findsOneWidget);
+      expect(find.text(_splitRuleHelp), findsOneWidget);
+
+      Focus.of(tester.element(find.text(_splitByDate))).requestFocus();
+      await tester.pumpAndSettle();
+      expect(_focused(tester, _splitByDate), isTrue);
+      failNext = true;
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      expect(writes.last, defaultLedgerPreferences);
+      _expectTotal(tester, _splitByDate);
+      expect(_focused(tester, _splitByDate), isTrue);
+      final error = find.text('Impossible d’enregistrer la préférence.');
+      expect(tester.getSemantics(error).flagsCollection.isLiveRegion, isTrue);
+
+      await tapLabel(_withPreorders);
+      expect(writes.last, defaultLedgerPreferences);
+      _expectTotal(tester, _withPreorders);
+      expect(find.text('Précommandes du mois exclues.'), findsNothing);
+      expect(find.text(_splitRuleHelp), findsNothing);
+      expect(error, findsNothing);
+    },
+  );
 }

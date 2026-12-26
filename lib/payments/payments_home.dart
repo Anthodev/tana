@@ -67,8 +67,8 @@ class PaymentsHomePage extends StatefulWidget {
 
   final Future<void> Function(
     PaymentStore store,
-    bool includePreorders,
-    Future<void> Function(bool include) onCommit,
+    LedgerPreferences preferences,
+    Future<void> Function(LedgerPreferences preferences) onCommit,
   )
   onOpenSettings;
 
@@ -99,7 +99,7 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
   bool _settingsOpen = false;
   bool _restoreSettingsFocus = false;
   bool _focusRestoreScheduled = false;
-  bool _includePreorders = true;
+  LedgerPreferences _preferences = defaultLedgerPreferences;
   bool _openInFlight = false;
   bool _foreground = true;
   bool _routeWasCurrent = true;
@@ -235,7 +235,7 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
         if (!mounted) return;
         widget.onLanguageLoaded(language);
         setState(() => _languageLoaded = true);
-        final include = await opened.readIncludePreorders();
+        final preferences = await opened.readLedgerPreferences();
         if (!mounted) return;
         final themeMode = await opened.readThemeMode();
         if (!mounted) return;
@@ -245,7 +245,7 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
         setState(() {
           _store = opened;
           _addOnLeft = onLeft;
-          _includePreorders = include;
+          _preferences = preferences;
           _opening = false;
           _openingFailed = false;
         });
@@ -534,9 +534,9 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
     _settingsOpen = true;
     _restoreSettingsFocus = true;
     try {
-      await widget.onOpenSettings(store, _includePreorders, (include) async {
-        await store.setIncludePreorders(include);
-        if (mounted) setState(() => _includePreorders = include);
+      await widget.onOpenSettings(store, _preferences, (preferences) async {
+        await store.setLedgerPreferences(preferences);
+        if (mounted) setState(() => _preferences = preferences);
       });
     } finally {
       if (mounted) {
@@ -634,7 +634,7 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
                             month: month,
                             today: current ? now.day : null,
                             data: data,
-                            include: _includePreorders,
+                            include: _preferences.includePreorders,
                             expanded: _expanded,
                             turn: _turn,
                             placed: _placedDay,
@@ -652,7 +652,7 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
                         _Summary(
                           data: data,
                           current: current,
-                          include: _includePreorders,
+                          preferences: _preferences,
                           retry: failed ? _retry : null,
                         ),
                       ],
@@ -1030,28 +1030,59 @@ class _Summary extends StatelessWidget {
   const _Summary({
     required this.data,
     required this.current,
-    required this.include,
+    required this.preferences,
     required this.retry,
   });
   final MonthExpenses? data;
-  final bool current, include;
+  final bool current;
+  final LedgerPreferences preferences;
   final VoidCallback? retry;
+
+  Widget _amountRow(
+    BuildContext context,
+    String label,
+    String? amount, {
+    String? semanticsLabel,
+  }) {
+    final colors = HaloColors.of(context);
+    final compact = MediaQuery.sizeOf(context).width <= 365;
+    var style = HaloTypography.monthTotal(context, colors);
+    if (amount != null && amount.length > 9) {
+      style = style.copyWith(fontSize: compact ? 21 : 24);
+    }
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 8,
+      children: [
+        Text(
+          label,
+          semanticsLabel: semanticsLabel,
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: const FontWeight(655),
+            color: colors.ink,
+            letterSpacing: -.24,
+          ),
+        ),
+        if (amount == null)
+          Text(context.l10n.loading, style: HaloTypography.summaryNote(colors))
+        else
+          ShelfAmount(text: amount, style: style),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final colors = HaloColors.of(context);
     final compact = MediaQuery.sizeOf(context).width <= 365;
-    final amount = data == null
-        ? null
-        : formatPaymentAmount(
-            data!.totalCents(includePreorders: include),
-            Localizations.localeOf(context),
-          );
     final strings = context.l10n;
-    var style = HaloTypography.monthTotal(context, colors);
-    if (amount != null && amount.length > 9) {
-      style = style.copyWith(fontSize: compact ? 21 : 24);
-    }
+    final include = preferences.includePreorders;
+    final split = preferences.splitTotal
+        ? data?.splitCents(includePreorders: include)
+        : null;
+    final locale = Localizations.localeOf(context);
     return Container(
       padding: EdgeInsets.fromLTRB(
         _gutter(context),
@@ -1075,30 +1106,43 @@ class _Summary extends StatelessWidget {
           if (retry != null) ...[
             Text(strings.expensesLoadError),
             HaloTextButton(label: strings.retry, onPressed: retry),
+          ] else if (split != null) ...[
+            MergeSemantics(
+              child: _amountRow(
+                context,
+                strings.toDate,
+                formatPaymentAmount(split.toDateCents, locale),
+                semanticsLabel: current
+                    ? '${strings.toDate} · ${strings.currentMonth}'
+                    : null,
+              ),
+            ),
+            const SizedBox(height: 4),
+            MergeSemantics(
+              child: _amountRow(
+                context,
+                strings.upcoming,
+                formatPaymentAmount(split.expectedCents, locale),
+              ),
+            ),
+            const SizedBox(height: 3),
+            Text(
+              include ? strings.preordersIncluded : strings.preordersExcluded,
+              style: HaloTypography.summaryNote(colors),
+            ),
+          ] else if (preferences.splitTotal) ...[
+            _amountRow(context, strings.monthlyTotal, null),
           ] else ...[
-            Wrap(
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: 8,
-              children: [
-                Text(
-                  strings.monthlyTotal,
-                  semanticsLabel: current ? strings.currentMonthTotal : null,
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: const FontWeight(655),
-                    color: colors.ink,
-                    letterSpacing: -.24,
-                  ),
-                ),
-                if (amount == null)
-                  Text(
-                    strings.loading,
-                    style: HaloTypography.summaryNote(colors),
-                  )
-                else
-                  ShelfAmount(text: amount, style: style),
-              ],
+            _amountRow(
+              context,
+              strings.monthlyTotal,
+              data == null
+                  ? null
+                  : formatPaymentAmount(
+                      data!.totalCents(includePreorders: include),
+                      locale,
+                    ),
+              semanticsLabel: current ? strings.currentMonthTotal : null,
             ),
             if (data != null) ...[
               const SizedBox(height: 3),

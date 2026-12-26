@@ -77,12 +77,16 @@ void main() {
     });
   }
 
-  Future<void> openTestStore(WidgetTester tester) async {
+  Future<void> openTestStore(
+    WidgetTester tester, {
+    DateTime Function() now = DateTime.now,
+  }) async {
     await tester.runAsync(() async {
       tempDirectory = await Directory.systemTemp.createTemp('tana_home_test_');
       store = await PaymentStore.open(
         factory: databaseFactoryFfiNoIsolate,
         path: '${tempDirectory!.path}/tana.db',
+        now: now,
       );
     });
     registerStoreCleanup();
@@ -109,12 +113,22 @@ void main() {
     registerStoreCleanup();
   }
 
-  Future<void> openGatedStore(WidgetTester tester, _ReadGate gate) async {
+  Future<void> openGatedStore(
+    WidgetTester tester,
+    _ReadGate gate, {
+    DateTime Function() now = DateTime.now,
+    _PreferenceGate? preferences,
+  }) async {
     await tester.runAsync(() async {
       tempDirectory = await Directory.systemTemp.createTemp('tana_home_gated_');
       store = await PaymentStore.open(
-        factory: _GatedDatabaseFactory(databaseFactoryFfiNoIsolate, gate),
+        factory: _GatedDatabaseFactory(
+          databaseFactoryFfiNoIsolate,
+          gate,
+          preferences: preferences,
+        ),
         path: '${tempDirectory!.path}/tana.db',
+        now: now,
       );
     });
     registerStoreCleanup();
@@ -156,11 +170,11 @@ void main() {
           onOpenExpense: onOpenExpense ?? (_, _, _) async {},
           onThemeLoaded: (_) {},
           onLanguageLoaded: (_) {},
-          onOpenSettings: (openedStore, include, commit) =>
+          onOpenSettings: (openedStore, preferences, commit) =>
               Navigator.of(context).push<void>(
                 MaterialPageRoute<void>(
                   builder: (context) => SettingsPage(
-                    includePreorders: include,
+                    preferences: preferences,
                     themeMode: AlwaysStoppedAnimation<ThemeMode>(themeMode),
                     onCommit: commit,
                     onThemeCommit: openedStore.setThemeMode,
@@ -212,6 +226,8 @@ void main() {
     addTearDown(tester.view.reset);
   }
 
+  const excludePreorders = (includePreorders: false, splitTotal: false);
+
   /// Café (2 €, 10 Feb), Netflix (3 € monthly from 15 Jan), Jeu preorder
   /// (4 €, 20 Feb) and Casque in 3 installments from 31 Jan 2027, whose
   /// February due is 33,33 € on 28 Feb.
@@ -221,7 +237,7 @@ void main() {
   }) async {
     await tester.runAsync(() async {
       if (!includePreorders) {
-        await store!.setIncludePreorders(false);
+        await store!.setLedgerPreferences(excludePreorders);
       }
       await store!.addPayment(
         name: 'Café',
@@ -357,7 +373,7 @@ void main() {
     setSurface(tester, const Size(320, 640));
     await openTestStore(tester);
     await tester.runAsync(() async {
-      await store!.setIncludePreorders(false);
+      await store!.setLedgerPreferences(excludePreorders);
       await store!.addPayment(
         name: 'Vinyle',
         amountCents: 2500,
@@ -576,7 +592,7 @@ void main() {
         amountCents: 400,
         date: DateTime(2027, 1, 18),
       );
-      await store!.setIncludePreorders(false);
+      await store!.setLedgerPreferences(excludePreorders);
     });
     final opened = <String>[];
     var now = DateTime(2026, 12, 13, 23, 59, 59);
@@ -1865,20 +1881,41 @@ void main() {
 
   const includedNote = 'Précommandes du mois incluses.';
   const excludedNote = 'Précommandes du mois exclues.';
-  const preferenceLabel = 'Inclure les précommandes dans le total';
+  const withPreorders = 'Avec précommandes';
+  const withoutPreorders = 'Sans précommandes';
+  const splitByDate = 'À ce jour et à venir';
   late final settings = find.bySemanticsLabel('Réglages');
-  Finder preference() => find.bySemanticsLabel(preferenceLabel);
 
-  void expectPreference(WidgetTester tester, {required bool included}) {
-    expect(preference(), findsOneWidget);
-    expect(
-      tester
-          .getSemantics(preference())
-          .getSemanticsData()
-          .flagsCollection
-          .isToggled,
-      included ? Tristate.isTrue : Tristate.isFalse,
-    );
+  Finder totalRadio(String label) => find.ancestor(
+    of: find.text(label),
+    matching: find.byWidgetPredicate((widget) => widget is RawRadio),
+  );
+
+  void expectPreference(WidgetTester tester, String selected) {
+    for (final label in [withPreorders, withoutPreorders, splitByDate]) {
+      final data = tester.getSemantics(totalRadio(label)).getSemanticsData();
+      expect(
+        data.flagsCollection.isChecked,
+        label == selected ? CheckedState.isTrue : CheckedState.isFalse,
+        reason: label,
+      );
+    }
+  }
+
+  void expectSplit(String toDate, String upcoming) {
+    for (final (label, amount) in [
+      ('À ce jour', toDate),
+      ('À venir', upcoming),
+    ]) {
+      final row = find.ancestor(
+        of: find.text(label),
+        matching: find.byType(Wrap),
+      );
+      expect(
+        find.descendant(of: row, matching: find.text('$amount\u00a0€')),
+        findsOneWidget,
+      );
+    }
   }
 
   for (final language in [true, false]) {
@@ -1892,7 +1929,7 @@ void main() {
           await openTestStore(tester);
           final path = '${tempDirectory!.path}/tana.db';
           await tester.runAsync(() async {
-            await store!.setIncludePreorders(false);
+            await store!.setLedgerPreferences(excludePreorders);
             await store!.setLanguage(AppLanguage.fr);
             await store!.close();
             store = null;
@@ -1998,8 +2035,15 @@ void main() {
   ) async {
     setSurface(tester, const Size(320, 640));
     final semantics = tester.ensureSemantics();
-    await openTestStore(tester);
-    final path = '${tempDirectory!.path}/tana.db';
+    final monthReads = _ReadGate();
+    final preferences = _PreferenceGate();
+    DateTime now() => DateTime(2026, 12, 12);
+    await openGatedStore(
+      tester,
+      monthReads,
+      now: now,
+      preferences: preferences,
+    );
     await tester.runAsync(() async {
       await store!.addPayment(
         name: 'Carnet',
@@ -2008,21 +2052,10 @@ void main() {
         isPreorder: true,
       );
     });
-    final monthReads = _ReadGate();
-    final preferences = _PreferenceGate();
-    final factory = _GatedDatabaseFactory(
-      databaseFactoryFfiNoIsolate,
-      monthReads,
-      preferences: preferences,
-    );
-    await tester.runAsync(() async {
-      await store!.close();
-      store = await PaymentStore.open(factory: factory, path: path);
-    });
     await tester.pumpWidget(
       buildApp(
         openStore: () async => store!,
-        now: () => DateTime(2026, 12, 12),
+        now: now,
         textScale: 1.6,
         themeMode: ThemeMode.dark,
       ),
@@ -2035,75 +2068,81 @@ void main() {
     await pumpUntilCaptures(tester, monthReads, 1);
     await tester.tap(settings);
     await tester.pumpAndSettle();
-    expectPreference(tester, included: true);
-    await tester.ensureVisible(preference());
-    await tester.pumpAndSettle();
-    expect(tester.getSize(preference()).height, greaterThanOrEqualTo(44));
-    expect(
-      tester
-          .getRect(preference())
-          .intersect(const Rect.fromLTWH(0, 0, 320, 640)),
-      tester.getRect(preference()),
-    );
+    Future<void> failThenRetry(String from, String to) async {
+      final original = totalRadio(from);
+      final target = totalRadio(to);
+      await tester.ensureVisible(totalRadio(withPreorders));
+      await tester.pumpAndSettle();
+      expectPreference(tester, from);
+      expect(tester.getSize(original).height, greaterThanOrEqualTo(44));
+      expect(
+        tester.getRect(original).intersect(const Rect.fromLTWH(0, 0, 320, 640)),
+        tester.getRect(original),
+      );
+      final focus = Focus.of(tester.element(find.text(from)));
+      focus.requestFocus();
+      await tester.pumpAndSettle();
+      final writes = preferences.writes;
+      final write = Completer<void>();
+      preferences.write = write;
+      final openSources = tester
+          .widget<OutlinedButton>(
+            find.widgetWithText(OutlinedButton, 'Sources'),
+          )
+          .onPressed!;
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      openSources();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Retour'));
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.tapAt(tester.getCenter(target));
+      await tester.pumpAndSettle();
+      expect(preferences.writes, writes + 1);
+      expect(find.byType(SettingsPage), findsOneWidget);
+      expect(find.byType(SourcesPage), findsNothing);
+      expectPreference(tester, from);
+      expect(focus.hasPrimaryFocus, isTrue);
+      expect(
+        tester
+            .getSemantics(target)
+            .getSemanticsData()
+            .hasAction(SemanticsAction.tap),
+        isFalse,
+      );
+
+      const error = 'Impossible d’enregistrer la préférence.';
+      write.completeError(StateError('write interrupted'));
+      await tester.pumpAndSettle();
+      expectPreference(tester, from);
+      expect(focus.hasPrimaryFocus, isTrue);
+      expect(
+        tester
+            .getSemantics(find.bySemanticsLabel(error))
+            .getSemanticsData()
+            .flagsCollection
+            .isLiveRegion,
+        isTrue,
+      );
+
+      final retry = Completer<void>();
+      preferences.write = retry;
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      expect(preferences.writes, writes + 2);
+      expectPreference(tester, from);
+      expect(find.text(error), findsNothing);
+      retry.complete();
+      await tester.pumpAndSettle();
+      expectPreference(tester, to);
+      expect(Focus.of(tester.element(find.text(to))).hasPrimaryFocus, isTrue);
+    }
+
     expect(
       find.text('Les précommandes restent visibles dans « À recevoir ».'),
       findsOneWidget,
     );
-
-    final switchFocus = Focus.of(tester.element(find.text(preferenceLabel)));
-    switchFocus.requestFocus();
-    await tester.pump();
-    final write = Completer<void>();
-    preferences.write = write;
-    final openSources = tester
-        .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, 'Sources'))
-        .onPressed!;
-    await tester.sendKeyEvent(LogicalKeyboardKey.space);
-    openSources();
-    await tester.binding.handlePopRoute();
-    await tester.ensureVisible(find.text('Retour'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Retour'));
-    await tester.ensureVisible(preference());
-    await tester.pumpAndSettle();
-    await tester.tap(preference());
-    await tester.pumpAndSettle();
-    expect(preferences.writes, 1);
-    expect(find.byType(SettingsPage), findsOneWidget);
-    expect(find.byType(SourcesPage), findsNothing);
-    expectPreference(tester, included: true);
-    expect(switchFocus.hasPrimaryFocus, isTrue);
-    expect(
-      tester
-          .getSemantics(preference())
-          .getSemanticsData()
-          .hasAction(SemanticsAction.tap),
-      isFalse,
-    );
-
-    const error = 'Impossible d’enregistrer la préférence.';
-    write.completeError(StateError('write interrupted'));
-    await tester.pumpAndSettle();
-    expectPreference(tester, included: true);
-    expect(
-      tester
-          .getSemantics(find.bySemanticsLabel(error))
-          .getSemanticsData()
-          .flagsCollection
-          .isLiveRegion,
-      isTrue,
-    );
-
-    final retry = Completer<void>();
-    preferences.write = retry;
-    await tester.sendKeyEvent(LogicalKeyboardKey.space);
-    await tester.pumpAndSettle();
-    expect(preferences.writes, 2);
-    expectPreference(tester, included: true);
-    expect(find.text(error), findsNothing);
-    retry.complete();
-    await tester.pumpAndSettle();
-    expectPreference(tester, included: false);
+    await failThenRetry(withPreorders, withoutPreorders);
 
     await tester.ensureVisible(find.text('Retour'));
     await tester.pumpAndSettle();
@@ -2116,15 +2155,17 @@ void main() {
 
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
-    expectPreference(tester, included: false);
+    await failThenRetry(withoutPreorders, splitByDate);
+    expect(find.text(excludedNote), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.byType(SettingsPage), findsNothing);
+    expectSplit('0,00', '0,00');
     expect(monthReads.captured, 1);
     expect(monthReads.releaseNext(), isTrue);
     await pumpUntilIdle(tester);
     expect(find.text(excludedNote), findsOneWidget);
-    expect(find.text('0,00\u00a0€'), findsOneWidget);
+    expectSplit('0,00', '0,00');
     expect(find.text('Carnet'), findsOneWidget);
     await disposeApp(tester);
     semantics.dispose();
@@ -3030,6 +3071,69 @@ void main() {
     semantics.dispose();
   });
 
+  testWidgets(
+    'split follows midnight and resume while preserving a pinned month',
+    (tester) async {
+      setSurface(tester, const Size(390, 844));
+      var today = DateTime(2027, 2, 14, 23, 59, 59);
+      DateTime now() => today;
+      await openTestStore(tester, now: now);
+      await seedFebruaryMix(tester);
+      await tester.runAsync(() async {
+        await store!.setLedgerPreferences((
+          includePreorders: true,
+          splitTotal: true,
+        ));
+      });
+      await tester.pumpWidget(
+        buildApp(openStore: () async => store!, now: now),
+      );
+      await pumpUntilIdle(tester);
+      expectSplit('2,00', '40,33');
+
+      today = DateTime(2027, 2, 15);
+      await tester.pump(const Duration(seconds: 1));
+      await pumpUntilIdle(tester);
+      expectSplit('5,00', '37,33');
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      today = DateTime(2027, 2, 20);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await pumpUntilIdle(tester);
+      expectSplit('9,00', '33,33');
+
+      for (final day in [27, 28]) {
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        today = DateTime(2027, 2, day);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await pumpUntilIdle(tester);
+        expect(find.text('Février 2027'), findsOneWidget);
+        if (day == 27) {
+          expectSplit('9,00', '33,33');
+        } else {
+          expectSplit('42,33', '0,00');
+        }
+        expect(find.text('Mensualité 2/3'), findsOneWidget);
+      }
+
+      await tester.tap(_monthControl('Mois suivant'));
+      await pumpUntilIdle(tester);
+      expectSplit('0,00', '36,34');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      today = DateTime(2027, 4, 1);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await pumpUntilIdle(tester);
+      expect(find.text('Mars 2027'), findsOneWidget);
+      expectSplit('36,34', '0,00');
+      await tester.tap(_monthControl('Mois précédent'));
+      await pumpUntilIdle(tester);
+      expectSplit('42,33', '0,00');
+      await disposeApp(tester);
+    },
+  );
+
   testWidgets('shows an installment due included in the month total', (
     tester,
   ) async {
@@ -3039,10 +3143,7 @@ void main() {
     await seedFebruaryMix(tester);
 
     await tester.pumpWidget(
-      buildApp(
-        openStore: () async => store!,
-        now: () => DateTime(2027, 2, 28),
-      ),
+      buildApp(openStore: () async => store!, now: () => DateTime(2027, 2, 28)),
     );
     await pumpUntilIdle(tester);
 
@@ -3079,10 +3180,7 @@ void main() {
     await seedFebruaryMix(tester, includePreorders: false);
 
     await tester.pumpWidget(
-      buildApp(
-        openStore: () async => store!,
-        now: () => DateTime(2027, 2, 28),
-      ),
+      buildApp(openStore: () async => store!, now: () => DateTime(2027, 2, 28)),
     );
     await pumpUntilIdle(tester);
 
@@ -3287,10 +3385,7 @@ void main() {
     });
 
     await tester.pumpWidget(
-      buildApp(
-        openStore: () async => store!,
-        now: () => DateTime(2027, 1, 15),
-      ),
+      buildApp(openStore: () async => store!, now: () => DateTime(2027, 1, 15)),
     );
     await pumpUntilIdle(tester);
 
@@ -3594,8 +3689,16 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.tab);
         await tester.pumpAndSettle();
         expect(
-          Focus.of(tester.element(find.text(preferenceLabel))).hasPrimaryFocus,
+          Focus.of(tester.element(find.text(withPreorders))).hasPrimaryFocus,
           isTrue,
+        );
+        expect(
+          tester
+              .getSemantics(totalRadio(withPreorders))
+              .getSemanticsData()
+              .flagsCollection
+              .isChecked,
+          CheckedState.isTrue,
         );
 
         await tester.ensureVisible(find.text('Retour'));

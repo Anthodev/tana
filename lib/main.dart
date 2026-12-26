@@ -125,11 +125,11 @@ class _MainAppState extends State<MainApp> {
           },
           onLanguageLoaded: (language) => _language.value = language,
           onThemeLoaded: (mode) => _themeMode.value = mode,
-          onOpenSettings: (store, includePreorders, onCommit) =>
+          onOpenSettings: (store, preferences, onCommit) =>
               Navigator.of(context).push<void>(
                 MaterialPageRoute<void>(
                   builder: (context) => SettingsPage(
-                    includePreorders: includePreorders,
+                    preferences: preferences,
                     themeMode: _themeMode,
                     language: _language,
                     onLanguageCommit: (language) =>

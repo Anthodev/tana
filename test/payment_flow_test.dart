@@ -28,7 +28,9 @@ part 'localized_layout.dart';
 const _deleteLabel = 'Supprimer';
 const _deleteTitle = 'Supprimer ce paiement ?';
 const _releaseDateLabel = 'Date de sortie';
-const _includePreordersLabel = 'Inclure les précommandes dans le total';
+const _withPreordersLabel = 'Avec précommandes';
+const _withoutPreordersLabel = 'Sans précommandes';
+const _splitByDateLabel = 'À ce jour et à venir';
 
 Finder get _addButton => find.bySemanticsLabel('Ajouter une dépense');
 
@@ -674,39 +676,40 @@ void main() {
     brightness: Brightness.dark,
   );
 
-  _flowTest('retries a failed installment save once despite double tap and Back', (
-    app,
-  ) async {
-    final tester = app.tester;
-    await app.execute('''
+  _flowTest(
+    'retries a failed installment save once despite double tap and Back',
+    (app) async {
+      final tester = app.tester;
+      await app.execute('''
       CREATE TRIGGER reject_purchase BEFORE INSERT ON installment_purchases
       BEGIN SELECT RAISE(ABORT, 'test rejection'); END
     ''');
-    await app.startInstallments();
-    await app.tap('Suivant');
-    await app.tap('Suivant');
-    await app.press('Enregistrer');
-    final error = find.text('Impossible d’enregistrer le paiement.');
-    await app.waitFor(error);
-    expect(find.text('Fiche enregistrée.'), findsNothing);
-    expect(find.text('Casque'), findsWidgets);
-    expect(find.text('100,00\u00a0€'), findsOneWidget);
-    await app.execute('DROP TRIGGER reject_purchase');
-    await app.whileWritesBlocked(() async {
-      await tester.tap(find.text('Enregistrer'));
-      await tester.tap(find.text('Enregistrer'));
-      expect(await tester.binding.handlePopRoute(), isTrue);
-      await tester.pump();
-      expect(error, findsNothing);
-      expect(find.text('Échéancier'), findsOneWidget);
-    });
-    await app.waitFor(find.text('Fiche enregistrée.'));
-    await tester.pumpAndSettle();
-    await app.waitFor(find.text('Casque'));
-    expect(find.text('33,33\u00a0€'), findsNWidgets(2));
-    final saved = await tester.runAsync(() => app.store.readMonth(app.now));
-    expect(saved?.expenses.single.name, 'Casque');
-  });
+      await app.startInstallments();
+      await app.tap('Suivant');
+      await app.tap('Suivant');
+      await app.press('Enregistrer');
+      final error = find.text('Impossible d’enregistrer le paiement.');
+      await app.waitFor(error);
+      expect(find.text('Fiche enregistrée.'), findsNothing);
+      expect(find.text('Casque'), findsWidgets);
+      expect(find.text('100,00\u00a0€'), findsOneWidget);
+      await app.execute('DROP TRIGGER reject_purchase');
+      await app.whileWritesBlocked(() async {
+        await tester.tap(find.text('Enregistrer'));
+        await tester.tap(find.text('Enregistrer'));
+        expect(await tester.binding.handlePopRoute(), isTrue);
+        await tester.pump();
+        expect(error, findsNothing);
+        expect(find.text('Échéancier'), findsOneWidget);
+      });
+      await app.waitFor(find.text('Fiche enregistrée.'));
+      await tester.pumpAndSettle();
+      await app.waitFor(find.text('Casque'));
+      expect(find.text('33,33\u00a0€'), findsNWidgets(2));
+      final saved = await tester.runAsync(() => app.store.readMonth(app.now));
+      expect(saved?.expenses.single.name, 'Casque');
+    },
+  );
 
   _flowTest(
     'deleting a purchase through Day retries safely and removes every due',
@@ -1035,80 +1038,233 @@ void main() {
     );
   });
 
-  _flowTest('toggles only the monthly total and persists the setting', (
-    app,
-  ) async {
-    final tester = app.tester;
-    final switchLabel = find.bySemanticsLabel(_includePreordersLabel);
-    Tristate toggleState() =>
-        tester.getSemantics(switchLabel).flagsCollection.isToggled;
+  _flowTest(
+    'defines the monthly total display, splits it by date, and persists the rule',
+    (app) async {
+      final tester = app.tester;
+      const includedNote = 'Précommandes du mois incluses.';
+      const excludedNote = 'Précommandes du mois exclues.';
+      const splitRuleHelp =
+          'Pour changer cette règle, '
+          'choisissez d’abord le total avec ou sans précommandes.';
+      const totalLabels = [
+        _withPreordersLabel,
+        _withoutPreordersLabel,
+        _splitByDateLabel,
+      ];
 
-    void expectDecember({required bool included}) {
-      expect(
-        find.text(included ? '40,00\u00a0€' : '20,00\u00a0€'),
-        findsOneWidget,
-      );
-      expect(
-        find.text(
-          included
-              ? 'Précommandes du mois incluses.'
-              : 'Précommandes du mois exclues.',
-        ),
-        findsOneWidget,
-      );
-      for (final section in ['À recevoir', 'Dépenses']) {
-        expect(
-          find.descendant(
-            of: find.ancestor(
-              of: find.text(section),
-              matching: find.byType(Row),
+      CheckedState checkedOf(String label) =>
+          tester.getSemantics(find.text(label)).flagsCollection.isChecked;
+
+      Future<void> expectCheckedOnly(String checked) async {
+        for (final label in totalLabels) {
+          await tester.ensureVisible(find.text(label));
+          await tester.pumpAndSettle();
+          expect(
+            checkedOf(label),
+            label == checked ? CheckedState.isTrue : CheckedState.isFalse,
+            reason: label,
+          );
+        }
+      }
+
+      Future<void> waitChecked(String label) async {
+        for (var frame = 0; frame < 60; frame++) {
+          if (find.text(label).evaluate().isNotEmpty &&
+              checkedOf(label) == CheckedState.isTrue) {
+            return;
+          }
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(checkedOf(label), CheckedState.isTrue, reason: label);
+      }
+
+      Future<void> selectTotal(String label) async {
+        await app.tap(label);
+        await waitChecked(label);
+      }
+
+      void expectEntries() {
+        for (final section in ['À recevoir', 'Dépenses']) {
+          expect(
+            find.descendant(
+              of: find.ancestor(
+                of: find.text(section),
+                matching: find.byType(Row),
+              ),
+              matching: find.text('02'),
             ),
-            matching: find.text('02'),
+            findsOneWidget,
+          );
+        }
+        final cards = [find.text('Album'), find.text('Figurine')];
+        for (final card in cards) {
+          expect(card, findsOneWidget);
+        }
+        expect(
+          tester.getTopLeft(cards.first).dy,
+          lessThan(tester.getTopLeft(cards.last).dy),
+        );
+        expect(find.text('Sac'), findsNothing);
+        expect(find.text('Café'), findsOneWidget);
+        expect(find.text('Musique'), findsOneWidget);
+      }
+
+      void expectDecember({required bool included}) {
+        expect(find.text(included ? '40,00 €' : '20,00 €'), findsOneWidget);
+        expect(
+          find.text(included ? includedNote : excludedNote),
+          findsOneWidget,
+        );
+        expectEntries();
+      }
+
+      void expectSummaryRow(String label, String amount) {
+        final rowLabel = find.text(label);
+        expect(rowLabel, findsOneWidget);
+        final labelCenter = tester.getCenter(rowLabel);
+        final amounts = find.text(amount);
+        expect(amounts, findsWidgets);
+        final inRow = amounts.evaluate().any((element) {
+          final center = tester.getCenter(find.byWidget(element.widget));
+          return (center.dy - labelCenter.dy).abs() < 24 &&
+              center.dx > labelCenter.dx;
+        });
+        expect(inRow, isTrue, reason: '$label · $amount in the summary');
+      }
+
+      void expectSplit({
+        required String toDate,
+        required String upcoming,
+        required bool included,
+      }) {
+        expectSummaryRow('À ce jour', toDate);
+        expectSummaryRow('À venir', upcoming);
+        expect(
+          tester.getTopLeft(find.text('À ce jour')).dy,
+          lessThan(tester.getTopLeft(find.text('À venir')).dy),
+        );
+        expect(find.text('Total du mois'), findsNothing);
+        expect(find.bySemanticsLabel(RegExp('Total du mois')), findsNothing);
+        expect(
+          find.text(included ? includedNote : excludedNote),
+          findsOneWidget,
+        );
+        expectEntries();
+      }
+
+      Future<void> checkAlbumDay({required bool included}) async {
+        await app.tap('Voir tout le mois');
+        expect(
+          find.bySemanticsLabel(
+            '1 décembre 2026 · Précommande · Album · ${included ? '3,00 €' : 'Hors total'}',
           ),
           findsOneWidget,
         );
       }
-      final cards = [find.text('Album'), find.text('Figurine')];
-      for (final card in cards) {
-        expect(card, findsOneWidget);
-      }
-      expect(
-        tester.getTopLeft(cards.first).dy,
-        lessThan(tester.getTopLeft(cards.last).dy),
-      );
-      expect(find.text('Sac'), findsNothing);
-      expect(find.text('Café'), findsOneWidget);
-      expect(find.text('Musique'), findsOneWidget);
-    }
 
-    expectDecember(included: true);
-    for (final include in [false, true, false]) {
-      await app.tap('Réglages');
-      expect(find.text('Préférences'), findsOneWidget);
-      expect(
-        find.text('Les précommandes restent visibles dans « À recevoir ».'),
-        findsOneWidget,
-      );
-      expect(toggleState(), include ? Tristate.isFalse : Tristate.isTrue);
-      await app.tap(_includePreordersLabel);
-      final committed = include ? Tristate.isTrue : Tristate.isFalse;
-      for (var frame = 0; frame < 60 && toggleState() != committed; frame++) {
-        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
-        await tester.pump(const Duration(milliseconds: 16));
+      Future<void> expectSettings({
+        required String checked,
+        required bool included,
+        required bool split,
+      }) async {
+        final settings = find.byType(HaloScaffold).last;
+        Finder inSettings(String text) =>
+            find.descendant(of: settings, matching: find.text(text));
+        expect(inSettings('Affichage du total'), findsOneWidget);
+        expect(
+          inSettings('Les précommandes restent visibles dans « À recevoir ».'),
+          findsOneWidget,
+        );
+        await expectCheckedOnly(checked);
+        if (split) {
+          expect(
+            inSettings(included ? includedNote : excludedNote),
+            findsOneWidget,
+          );
+          expect(inSettings(splitRuleHelp), findsOneWidget);
+        } else {
+          expect(inSettings(includedNote), findsNothing);
+          expect(inSettings(excludedNote), findsNothing);
+          expect(inSettings(splitRuleHelp), findsNothing);
+        }
       }
-      expect(toggleState(), committed);
+
+      expectDecember(included: true);
+
+      await app.tap('Réglages');
+      await expectSettings(
+        checked: _withPreordersLabel,
+        included: true,
+        split: false,
+      );
+      await selectTotal(_withoutPreordersLabel);
+      await expectSettings(
+        checked: _withoutPreordersLabel,
+        included: false,
+        split: false,
+      );
       await app.tap('Retour');
-      expectDecember(included: include);
+      expectDecember(included: false);
       expect(_settingsFocused(tester), isTrue);
-    }
-    await app.relaunch();
-    expectDecember(included: false);
-    await app.tap('Réglages');
-    expect(toggleState(), Tristate.isFalse);
-    await app.systemBack();
-    expectDecember(included: false);
-    expect(_settingsFocused(tester), isTrue);
-  }, seed: _seedDecemberPreorders);
+
+      await app.tap('Réglages');
+      await selectTotal(_splitByDateLabel);
+      await expectSettings(
+        checked: _splitByDateLabel,
+        included: false,
+        split: true,
+      );
+      await app.tap('Retour');
+      expectSplit(toDate: '20,00 €', upcoming: '0,00 €', included: false);
+      expect(_settingsFocused(tester), isTrue);
+      await checkAlbumDay(included: false);
+
+      await app.relaunch();
+      expectSplit(toDate: '20,00 €', upcoming: '0,00 €', included: false);
+      await app.tap('Réglages');
+      await expectSettings(
+        checked: _splitByDateLabel,
+        included: false,
+        split: true,
+      );
+      await app.systemBack();
+      expectSplit(toDate: '20,00 €', upcoming: '0,00 €', included: false);
+      expect(_settingsFocused(tester), isTrue);
+
+      await app.tap('Réglages');
+      await selectTotal(_withPreordersLabel);
+      await app.tap('Retour');
+      expectDecember(included: true);
+      expect(_settingsFocused(tester), isTrue);
+
+      await app.tap('Réglages');
+      await selectTotal(_splitByDateLabel);
+      await expectSettings(
+        checked: _splitByDateLabel,
+        included: true,
+        split: true,
+      );
+      await app.tap('Retour');
+      expectSplit(toDate: '23,00 €', upcoming: '17,00 €', included: true);
+      expect(_settingsFocused(tester), isTrue);
+      await checkAlbumDay(included: true);
+
+      await app.relaunch();
+      expectSplit(toDate: '23,00 €', upcoming: '17,00 €', included: true);
+      await app.tap('Réglages');
+      await expectSettings(
+        checked: _splitByDateLabel,
+        included: true,
+        split: true,
+      );
+      await app.systemBack();
+      expectSplit(toDate: '23,00 €', upcoming: '17,00 €', included: true);
+      expect(_settingsFocused(tester), isTrue);
+    },
+    seed: _seedDecemberPreorders,
+  );
 
   _flowTest('keyboard activation of Retour focuses the previous input', (
     app,
@@ -4393,8 +4549,7 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.pump();
     expect(
-      Focus.of(tester.element(find.text(_includePreordersLabel)))
-          .hasPrimaryFocus,
+      Focus.of(tester.element(find.text(_withPreordersLabel))).hasPrimaryFocus,
       isTrue,
     );
 
