@@ -1,28 +1,35 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../halo/halo.dart';
+import '../l10n/l10n.dart';
 import '../settings/sources_page.dart' show showCreateSourceDialog;
 import 'dashboard_icons.dart';
+import 'expense_icon.dart';
 import 'expense_source.dart';
 import 'payment_format.dart';
 import 'payment_page_parts.dart';
 import 'payment_store.dart';
 import 'recurrence.dart';
 import 'source_choices.dart';
-import 'source_logo_catalog.dart';
 
 enum _Step {
-  type('Type'),
-  service('Service'),
-  nameEntry('Nom'),
-  amount('Montant'),
-  recurrence(paymentRecurrenceLabel),
-  date('Date'),
-  recap('Récapitulatif');
+  type,
+  service,
+  nameEntry,
+  amount,
+  recurrence,
+  date,
+  recap;
 
-  const _Step(this.label);
-
-  final String label;
+  String label(AppLocalizations strings) => switch (this) {
+    type => strings.entryType,
+    service => strings.service,
+    nameEntry => strings.name,
+    amount => strings.amount,
+    recurrence => strings.recurrence,
+    date => strings.date,
+    recap => strings.summary,
+  };
 
   bool get isInput => this == _Step.nameEntry || this == _Step.amount;
 }
@@ -48,7 +55,7 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
   final _amountInput = TextEditingController();
   final _sourceFocus = FocusNode(debugLabel: 'payment-source');
   final _stepFocusNodes = [
-    for (final step in _Step.values) FocusNode(debugLabel: step.label),
+    for (final step in _Step.values) FocusNode(debugLabel: step.name),
   ];
   _Step _step = _Step.type;
   RecurringKind? _kind;
@@ -59,16 +66,14 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
   int? _amountCents;
   DateTime? _oneOffDate;
   DateTime? _firstChargeOn;
-  String? _fieldError;
+  bool _invalidInput = false;
   bool _saving = false;
   bool _saveFailed = false;
   bool _sourceOverlayOpen = false;
 
   bool get _isSubscription => _kind == RecurringKind.subscription;
-  String get _typeLabel =>
-      _isSubscription ? kSubscriptionTypeLabel : kPaymentTypeLabel;
-  String get _oneOffDateLabel =>
-      _isPreorder ? preorderReleaseDateLabel : paymentDateLabel;
+  String _typeLabel(AppLocalizations strings) =>
+      _isSubscription ? strings.subscription : strings.payment;
   DateTime? get _selectedDate =>
       _cadence == null ? _oneOffDate : _firstChargeOn;
   String get _resolvedName =>
@@ -110,7 +115,7 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
   void _goTo(_Step step) {
     setState(() {
       _step = step;
-      _fieldError = null;
+      _invalidInput = false;
       _saveFailed = false;
     });
     // The node takes focus when the keyed content attaches to the route.
@@ -185,9 +190,9 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const PaymentHeading(
-                eyebrow: kPaymentTypeLabel,
-                title: 'Choisir une source',
+              PaymentHeading(
+                eyebrow: context.l10n.payment,
+                title: context.l10n.chooseSource,
               ),
               const SizedBox(height: 17),
               SourceChoices(
@@ -216,7 +221,7 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
     setState(() {
       if (title.trim().isEmpty || title == _source?.name) {
         _nameInput.text = source.name;
-        _fieldError = null;
+        _invalidInput = false;
       }
       _source = source;
     });
@@ -250,7 +255,7 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
   }
 
   void _clearFieldError(String _) {
-    if (_fieldError != null) setState(() => _fieldError = null);
+    if (_invalidInput) setState(() => _invalidInput = false);
   }
 
   void _togglePreorder() {
@@ -271,7 +276,7 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
     if (_step != _Step.nameEntry || !_canInteract) return;
     final name = _nameInput.text.trim();
     if (name.isEmpty) {
-      setState(() => _fieldError = kInvalidPaymentNameMessage);
+      setState(() => _invalidInput = true);
       return;
     }
     _name = name;
@@ -282,7 +287,7 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
     if (_step != _Step.amount || !_canInteract) return;
     final amountCents = parsePaymentAmount(_amountInput.text);
     if (amountCents == null) {
-      setState(() => _fieldError = kInvalidPaymentAmountMessage);
+      setState(() => _invalidInput = true);
       return;
     }
     _amountCents = amountCents;
@@ -371,20 +376,28 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
 
   @override
   Widget build(BuildContext context) {
+    final strings = context.l10n;
+    final stepLabel = _step.label(strings);
     final (eyebrow, title) = switch (_step) {
-      _Step.type => ('Nouvelle fiche', 'Type de dépense'),
-      _Step.service => (_typeLabel, _step.label),
+      _Step.type => (strings.newEntry, strings.expenseType),
+      _Step.service => (_typeLabel(strings), stepLabel),
       _Step.nameEntry => (
-        _typeLabel,
-        _isSubscription ? 'Nom du service' : 'Nom de la dépense',
+        _typeLabel(strings),
+        _isSubscription ? strings.serviceName : strings.expenseName,
       ),
       _Step.date => (
         _resolvedName,
-        _isPreorder ? preorderReleaseDateLabel : firstChargeDateLabel,
+        _isPreorder ? strings.releaseDate : strings.firstChargeDate,
       ),
-      _ => (_resolvedName, _step.label),
+      _ => (_resolvedName, stepLabel),
     };
     final stepNumber = (_path.indexOf(_step) + 1).toString().padLeft(2, '0');
+    final glyph = _isSubscription
+        ? ExpenseGlyphKind.subscription
+        : _isPreorder
+        ? ExpenseGlyphKind.preorder
+        : ExpenseGlyphKind.payment;
+    final choiceStep = _step == _Step.type || _step == _Step.recurrence;
     return PopScope<bool>(
       // Back must see the new step even before the next build registers it.
       canPop: false,
@@ -393,18 +406,36 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
       },
       child: PaymentPageLayout(
         onBack: _saving ? null : _back,
-        stepLabel: 'Étape $stepNumber · ${_step.label}',
+        stepLabel: strings.stepLabel(stepNumber, stepLabel),
         contentKey: ValueKey(_step),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (choiceStep)
+              SizedBox(
+                height: (MediaQuery.sizeOf(context).height * .38 - 162).clamp(
+                  12.0,
+                  168.0,
+                ),
+              ),
             PaymentHeading(
+              composer: _step == _Step.type
+                  ? null
+                  : _step == _Step.nameEntry ||
+                        _step == _Step.service ||
+                        _source?.logoId == null
+                  ? ExpenseGlyph(kind: glyph, size: 24)
+                  : SourceTile(
+                      store: widget.store,
+                      logoId: _source!.logoId,
+                      kind: glyph,
+                    ),
               eyebrow: eyebrow,
               title: title,
               focusTitle: !_step.isInput,
               focusNode: _step.isInput ? null : _currentFocus,
             ),
-            const SizedBox(height: 17),
+            const SizedBox(height: 20),
             _buildStep(context),
           ],
         ),
@@ -413,20 +444,27 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
   }
 
   Widget _buildStep(BuildContext context) {
+    final strings = context.l10n;
     final selectedDate = _selectedDate;
     return switch (_step) {
-      _Step.type => _choiceRow([
-        PaymentChoice(
-          label: kSubscriptionTypeLabel,
-          icon: Icons.repeat,
-          onPressed: () => _selectKind(RecurringKind.subscription),
-        ),
-        PaymentChoice(
-          label: kPaymentTypeLabel,
-          icon: Icons.shopping_bag_outlined,
-          onPressed: () => _selectKind(RecurringKind.payment),
-        ),
-      ]),
+      _Step.type => Column(
+        children: [
+          PaymentChoice(
+            label: strings.subscription,
+            image: const ExpenseGlyph(
+              kind: ExpenseGlyphKind.subscription,
+              size: 24,
+            ),
+            onPressed: () => _selectKind(RecurringKind.subscription),
+          ),
+          const SizedBox(height: 13),
+          PaymentChoice(
+            label: strings.payment,
+            image: const ExpenseGlyph(kind: ExpenseGlyphKind.payment, size: 24),
+            onPressed: () => _selectKind(RecurringKind.payment),
+          ),
+        ],
+      ),
       _Step.service => SourceChoices(
         store: widget.store,
         onSelected: _selectService,
@@ -434,44 +472,54 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
       ),
       _Step.nameEntry => _inputStep(
         controller: _nameInput,
-        label: _Step.nameEntry.label,
+        label: strings.name,
+        errorText: _invalidInput ? strings.invalidName : null,
         onNext: _submitName,
         extra: _kind == RecurringKind.payment
             ? Column(
                 children: [
                   PaymentChoice(
                     label: _source == null
-                        ? 'Choisir une source'
-                        : 'Source : ${_source!.name}',
-                    image: SourceLogoImage.resolve(
-                      store: widget.store,
-                      id: _source?.logoId,
-                    ),
+                        ? strings.chooseSource
+                        : strings.selectedSource(_source!.name),
+                    layout: PaymentChoiceLayout.line,
+                    image: _source == null
+                        ? null
+                        : SourceTile.forSource(
+                            store: widget.store,
+                            source: _source!,
+                          ),
                     focusNode: _sourceFocus,
                     onPressed: _pickSource,
                   ),
                   if (_source != null)
                     HaloTextButton(
-                      label: 'Retirer la source',
+                      label: strings.removeSource,
                       onPressed: _removeSource,
                     ),
                   const SizedBox(height: 10),
                   PaymentChoice(
-                    label: kPreorderTypeLabel,
+                    label: strings.preorder,
+                    layout: PaymentChoiceLayout.line,
                     checked: _isPreorder,
                     onPressed: _togglePreorder,
                   ),
                 ],
               )
-            : HaloTextButton(
-                label: 'Créer une source',
-                onPressed: _createSubscriptionSource,
+            : SizedBox(
+                width: double.infinity,
+                child: TextButton(
+                  style: paymentActionStyle(context),
+                  onPressed: _createSubscriptionSource,
+                  child: Text(strings.createSource),
+                ),
               ),
       ),
       _Step.amount => _inputStep(
         controller: _amountInput,
-        label: kPaymentAmountLabel,
-        hintText: kPaymentAmountPlaceholder,
+        label: strings.amountLabel,
+        errorText: _invalidInput ? strings.invalidAmount : null,
+        hintText: strings.amountHint,
         keyboardType: const TextInputType.numberWithOptions(decimal: true),
         onNext: _submitAmount,
       ),
@@ -479,18 +527,30 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
         children: [
           if (!_isSubscription)
             PaymentChoice(
-              label: kOneOffRecurrenceLabel,
+              label: strings.once,
+              image: const ExpenseGlyph(
+                kind: ExpenseGlyphKind.payment,
+                size: 24,
+              ),
               onPressed: () => _selectCadence(null),
             ),
           if (!_isPreorder) ...[
-            if (!_isSubscription) const SizedBox(height: 10),
+            if (!_isSubscription) const SizedBox(height: 13),
             PaymentChoice(
-              label: 'Tous les mois',
+              label: strings.everyMonth,
+              image: const ExpenseGlyph(
+                kind: ExpenseGlyphKind.subscription,
+                size: 24,
+              ),
               onPressed: () => _selectCadence(RecurrenceCadence.monthly),
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 13),
             PaymentChoice(
-              label: 'Tous les ans',
+              label: strings.everyYear,
+              image: const ExpenseGlyph(
+                kind: ExpenseGlyphKind.subscription,
+                size: 24,
+              ),
               onPressed: () => _selectCadence(RecurrenceCadence.yearly),
             ),
           ],
@@ -499,15 +559,18 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
       _Step.date => Column(
         children: [
           PaymentProperty(
-            label: _Step.date.label,
+            label: strings.date,
             value: selectedDate == null
-                ? 'Choisir une date'
-                : formatPaymentLongDate(selectedDate),
+                ? strings.chooseDate
+                : formatPaymentLongDate(
+                    selectedDate,
+                    Localizations.localeOf(context),
+                  ),
             onPressed: () => _pickDate(_Step.date),
           ),
-          const SizedBox(height: 17),
+          const SizedBox(height: 14),
           HaloPrimaryButton(
-            label: 'Suivant',
+            label: strings.next,
             onPressed: selectedDate == null ? null : _confirmDate,
             expand: true,
           ),
@@ -517,17 +580,10 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
     };
   }
 
-  Widget _choiceRow(List<PaymentChoice> choices) => Row(
-    children: [
-      Expanded(child: choices[0]),
-      const SizedBox(width: 10),
-      Expanded(child: choices[1]),
-    ],
-  );
-
   Widget _inputStep({
     required TextEditingController controller,
     required String label,
+    required String? errorText,
     required VoidCallback onNext,
     String? hintText,
     TextInputType? keyboardType,
@@ -539,7 +595,7 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
           label: label,
           controller: controller,
           hintText: hintText,
-          errorText: _fieldError,
+          errorText: errorText,
           keyboardType: keyboardType,
           textInputAction: TextInputAction.done,
           focusNode: _currentFocus,
@@ -547,14 +603,20 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
           // Validate before the default Done behavior can dismiss the keyboard.
           onEditingComplete: onNext,
         ),
-        const SizedBox(height: 17),
-        if (extra != null) ...[extra, const SizedBox(height: 17)],
-        HaloPrimaryButton(label: 'Suivant', onPressed: onNext, expand: true),
+        const SizedBox(height: 14),
+        if (extra != null) ...[extra, const SizedBox(height: 14)],
+        HaloPrimaryButton(
+          label: context.l10n.next,
+          onPressed: onNext,
+          expand: true,
+        ),
       ],
     );
   }
 
   Widget _buildRecap(BuildContext context) {
+    final strings = context.l10n;
+    final locale = Localizations.localeOf(context);
     final cadence = _cadence;
     final name = _resolvedName;
     final sourceName = _source?.name;
@@ -564,45 +626,49 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
         PaymentProperties(
           rows: [
             PaymentProperty(
-              label: 'Type',
-              value: _isPreorder ? kPreorderTypeLabel : _typeLabel,
+              label: strings.entryType,
+              value: _isPreorder ? strings.preorder : _typeLabel(strings),
             ),
-            PaymentProperty(label: 'Nom', value: name),
+            PaymentProperty(label: strings.name, value: name),
             if (sourceName != null && sourceName != name)
-              PaymentProperty(label: 'Source', value: sourceName),
+              PaymentProperty(label: strings.source, value: sourceName),
             PaymentProperty(
-              label: 'Montant',
-              value: formatPaymentAmount(BigInt.from(_amountCents!)),
+              label: strings.amount,
+              value: formatPaymentAmount(BigInt.from(_amountCents!), locale),
             ),
             PaymentProperty(
-              label: paymentRecurrenceLabel,
+              label: strings.recurrence,
               value: cadence == null
-                  ? kOneOffRecurrenceSummaryLabel
-                  : formatRecurringCadence(cadence),
+                  ? strings.oneOff
+                  : formatRecurringCadence(cadence, strings),
             ),
             PaymentProperty(
-              label: cadence == null ? _oneOffDateLabel : firstChargeDateLabel,
-              value: formatPaymentLongDate(_selectedDate!),
+              label: cadence != null
+                  ? strings.firstChargeDate
+                  : _isPreorder
+                  ? strings.releaseDate
+                  : strings.paymentDate,
+              value: formatPaymentLongDate(_selectedDate!, locale),
               onPressed: cadence == null ? () => _pickDate(_Step.recap) : null,
               enabled: !_saving,
             ),
           ],
         ),
-        const SizedBox(height: 17),
+        const SizedBox(height: 14),
         if (_saveFailed) ...[
           Semantics(
             liveRegion: true,
             child: Text(
               _isSubscription
-                  ? 'Impossible d’enregistrer l’abonnement.'
-                  : 'Impossible d’enregistrer le paiement.',
+                  ? strings.subscriptionSaveError
+                  : strings.paymentSaveError,
               style: TextStyle(color: HaloColors.of(context).error),
             ),
           ),
           const SizedBox(height: 10),
         ],
         HaloPrimaryButton(
-          label: 'Enregistrer',
+          label: strings.save,
           onPressed: _saving ? null : _save,
           expand: true,
         ),

@@ -3,13 +3,17 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../halo/halo.dart';
+import '../halo/status_announcement.dart';
+import '../l10n/l10n.dart';
 import 'edit_payment_page.dart';
+import 'expense_icon.dart';
 import 'payment.dart';
 import 'payment_format.dart';
 import 'payment_page_parts.dart';
 import 'payment_store.dart';
 import 'recurrence.dart';
 import 'recurring_action_page.dart';
+import 'shelf_figures.dart';
 
 class PaymentDetailPage extends StatefulWidget {
   const PaymentDetailPage({
@@ -99,23 +103,11 @@ class _PaymentDetailPageState extends State<PaymentDetailPage> {
     final confirmed = await showDialog<bool>(
       context: context,
       requestFocus: true,
-      builder: (context) => AlertDialog(
-        scrollable: true,
-        title: const Text('Supprimer ce paiement ?'),
-        content: const Text('Ce paiement sera définitivement supprimé.'),
-        actions: [
-          TextButton(
-            autofocus: true,
-            style: _deleteControlStyle(context),
-            onPressed: () => respond(context, false),
-            child: const Text('Annuler'),
-          ),
-          TextButton(
-            style: _deleteControlStyle(context, destructive: true),
-            onPressed: () => respond(context, true),
-            child: const Text('Supprimer'),
-          ),
-        ],
+      barrierColor: const Color(0x88080d24),
+      builder: (context) => PaymentDeleteDialog(
+        title: context.l10n.deletePaymentTitle,
+        message: Text(context.l10n.deletePaymentMessage),
+        onResponse: (confirmed) => respond(context, confirmed),
       ),
     );
     if (!mounted) return;
@@ -151,81 +143,65 @@ class _PaymentDetailPageState extends State<PaymentDetailPage> {
     if (mounted) Navigator.of(context).pop<void>();
   }
 
-  ButtonStyle _deleteControlStyle(
-    BuildContext context, {
-    bool destructive = false,
-  }) {
-    final style = paymentControlStyle(
-      context,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      minHeight: 44,
-    );
-    if (!destructive) return style;
-    final colors = HaloColors.of(context);
-    return style.copyWith(
-      foregroundColor: WidgetStateProperty.resolveWith(
-        (states) =>
-            states.contains(WidgetState.disabled) ? colors.soft : colors.error,
-      ),
-    );
-  }
-
   @override
-  Widget build(BuildContext context) =>
-      PopScope<void>(canPop: !_deleting, child: _buildDetail(context));
+  Widget build(BuildContext context) => PopScope<void>(
+    canPop: !_deleting,
+    child: Stack(
+      children: [
+        _buildDetail(context),
+        if (_saved)
+          HaloStatusAnnouncement(
+            context.l10n.entrySaved,
+            key: ObjectKey(_payment),
+          ),
+      ],
+    ),
+  );
 
   Widget _buildDetail(BuildContext context) {
+    final strings = context.l10n;
     final payment = _payment;
     final sourceName = payment.sourceName;
     final colors = HaloColors.of(context);
     return PaymentPageLayout(
       onBack: _deleting ? null : _back,
       child: _DetailContent(
-        eyebrow: payment.isPreorder ? kPreorderTypeLabel : kPaymentTypeLabel,
-        title: payment.name,
-        amountCents: payment.amountCents,
+        eyebrow: payment.isPreorder ? strings.preorder : strings.payment,
+        expense: payment,
+        store: widget.store,
         titleFocus: _titleFocus,
-        status: _saved
-            ? Padding(
-                padding: const EdgeInsets.only(top: 10),
-                child: Semantics(
-                  key: ObjectKey(payment),
-                  container: true,
-                  liveRegion: true,
-                  child: Text(
-                    'Fiche enregistrée.',
-                    style: TextStyle(color: colors.soft),
-                  ),
-                ),
-              )
-            : null,
         rows: [
           if (sourceName != null && sourceName != payment.name)
-            PaymentProperty(label: 'Source', value: sourceName),
-          const PaymentProperty(
-            label: paymentRecurrenceLabel,
-            value: kOneOffRecurrenceSummaryLabel,
-          ),
+            PaymentProperty(label: strings.source, value: sourceName),
+          PaymentProperty(label: strings.recurrence, value: strings.oneOff),
           PaymentProperty(
             label: payment.isPreorder
-                ? preorderReleaseDateLabel
-                : paymentDateLabel,
-            value: formatPaymentLongDate(payment.date),
+                ? strings.releaseDate
+                : strings.paymentDate,
+            value: formatPaymentLongDate(
+              payment.date,
+              Localizations.localeOf(context),
+            ),
           ),
         ],
         actions: [
           HaloPrimaryButton(
-            label: 'Modifier',
-            icon: const Icon(Icons.edit_outlined),
+            label: strings.edit,
+            icon: ExpenseGlyph(
+              kind: ExpenseGlyphKind.edit,
+              size: 20,
+              color: colors.onAccent,
+            ),
             onPressed: _deleting ? null : _edit,
             expand: true,
           ),
-          const SizedBox(height: 8),
-          Center(
+          const SizedBox(height: 14),
+          SizedBox(
+            width: double.infinity,
             child: TextButton(
-              style: _deleteControlStyle(context, destructive: true),
+              style: paymentActionStyle(context, destructive: true),
               onPressed: _deleting ? null : _delete,
-              child: const Text('Supprimer'),
+              child: Text(strings.delete),
             ),
           ),
           if (_deleteFailed)
@@ -236,7 +212,7 @@ class _PaymentDetailPageState extends State<PaymentDetailPage> {
                 container: true,
                 liveRegion: true,
                 child: Text(
-                  'Impossible de supprimer le paiement.',
+                  strings.paymentDeleteError,
                   style: TextStyle(color: colors.error),
                 ),
               ),
@@ -388,10 +364,21 @@ class _RecurringChargeDetailPageState extends State<RecurringChargeDetailPage>
     onPopInvokedWithResult: (didPop, _) {
       if (!didPop) _back();
     },
-    child: _buildDetail(context),
+    child: Stack(
+      children: [
+        _buildDetail(context),
+        if (!identical(_occurrence, widget.occurrence))
+          HaloStatusAnnouncement(
+            context.l10n.amountCorrected,
+            key: ObjectKey(_occurrence),
+          ),
+      ],
+    ),
   );
 
   Widget _buildDetail(BuildContext context) {
+    final strings = context.l10n;
+    final locale = Localizations.localeOf(context);
     final occurrence = _occurrence;
     final charge = occurrence.charge;
     final sourceName = occurrence.sourceName;
@@ -400,88 +387,73 @@ class _RecurringChargeDetailPageState extends State<RecurringChargeDetailPage>
     final canCorrect = occurrence.date.isBefore(_today);
     final hasUpcomingDue = charge.nextDueOnOrAfter(_today) != null;
     final colors = HaloColors.of(context);
-    final seriesControlStyle = paymentControlStyle(
-      context,
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-      minHeight: 44,
-    );
+    final seriesControlStyle = paymentActionStyle(context);
     return PaymentPageLayout(
       onBack: _back,
       child: _DetailContent(
-        eyebrow: isSubscription ? kSubscriptionTypeLabel : kPaymentTypeLabel,
-        title: charge.name,
-        amountCents: occurrence.amountCents,
+        eyebrow: isSubscription ? strings.subscription : strings.payment,
+        expense: occurrence,
+        store: widget.store,
         titleFocus: _titleFocus,
-        status: identical(occurrence, widget.occurrence)
-            ? null
-            : Padding(
-                padding: const EdgeInsets.only(top: 10),
-                child: Semantics(
-                  key: ObjectKey(occurrence),
-                  container: true,
-                  liveRegion: true,
-                  child: Text(
-                    'Montant corrigé.',
-                    style: TextStyle(color: colors.soft),
-                  ),
-                ),
-              ),
         rows: [
           if (sourceName != null && sourceName != charge.name)
-            PaymentProperty(label: 'Source', value: sourceName),
+            PaymentProperty(label: strings.source, value: sourceName),
           PaymentProperty(
-            label: paymentRecurrenceLabel,
-            value: formatRecurringCadence(charge.cadence),
+            label: strings.recurrence,
+            value: formatRecurringCadence(charge.cadence, strings),
           ),
           if (isSubscription)
             PaymentProperty(
-              label: firstChargeDateLabel,
-              value: formatPaymentLongDate(charge.firstChargeOn),
+              label: strings.firstChargeDate,
+              value: formatPaymentLongDate(charge.firstChargeOn, locale),
             ),
           PaymentProperty(
-            label: isSubscription ? 'Échéance' : paymentDateLabel,
-            value: formatPaymentLongDate(occurrence.date),
+            label: isSubscription ? strings.dueDate : strings.paymentDate,
+            value: formatPaymentLongDate(occurrence.date, locale),
           ),
           if (endsOn != null)
             PaymentProperty(
-              label: 'Fin de la récurrence',
-              value: formatPaymentLongDate(endsOn),
+              label: strings.recurrenceEnd,
+              value: formatPaymentLongDate(endsOn, locale),
             ),
         ],
         actions: [
           if (canCorrect)
-            HaloPrimaryButton(
-              label: 'Corriger ce montant',
+            TextButton(
+              style: seriesControlStyle,
               onPressed: () => _openAction(RecurringAction.correctAmount),
-              expand: true,
+              child: Text(strings.correctAmount),
             ),
           if (hasUpcomingDue) ...[
-            if (canCorrect) const SizedBox(height: 17),
+            if (canCorrect) const SizedBox(height: 14),
             Semantics(
               container: true,
               explicitChildNodes: true,
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Semantics(
                     header: true,
                     headingLevel: 2,
                     child: Text(
-                      paymentRecurrenceLabel,
+                      strings.recurrence,
                       style: HaloTypography.sectionTitle(colors),
                     ),
                   ),
+                  const SizedBox(height: 14),
                   TextButton(
                     style: seriesControlStyle,
                     onPressed: () => _openAction(RecurringAction.changeAmount),
-                    child: const Text('Changer le montant'),
+                    child: Text(strings.changeAmount),
                   ),
-                  if (endsOn == null)
+                  if (endsOn == null) ...[
+                    const SizedBox(height: 14),
                     TextButton(
-                      style: seriesControlStyle,
+                      style: paymentActionStyle(context, destructive: true),
                       onPressed: () => _openAction(RecurringAction.end),
-                      child: const Text('Arrêter la récurrence'),
+                      child: Text(strings.stopRecurrence),
                     ),
+                  ],
                 ],
               ),
             ),
@@ -495,34 +467,52 @@ class _RecurringChargeDetailPageState extends State<RecurringChargeDetailPage>
 class _DetailContent extends StatelessWidget {
   const _DetailContent({
     required this.eyebrow,
-    required this.title,
-    required this.amountCents,
+    required this.expense,
+    required this.store,
     required this.rows,
     this.titleFocus,
-    this.status,
     this.actions = const [],
   });
 
   final String eyebrow;
-  final String title;
-  final int amountCents;
+  final LedgerExpense expense;
+  final PaymentStore store;
   final List<PaymentProperty> rows;
   final FocusNode? titleFocus;
-  final Widget? status;
   final List<Widget> actions;
 
   @override
   Widget build(BuildContext context) {
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        PaymentHeading(eyebrow: eyebrow, title: title, focusNode: titleFocus),
-        ?status,
+        PaymentHeading(
+          eyebrow: eyebrow,
+          title: expense.name,
+          focusNode: titleFocus,
+        ),
         Padding(
           padding: const EdgeInsets.only(top: 14, bottom: 26),
-          child: Text(
-            formatPaymentAmount(BigInt.from(amountCents)),
-            style: HaloTypography.detailTotal(context, HaloColors.of(context)),
+          child: Row(
+            children: [
+              ExpenseIconScope(
+                store: store,
+                child: ExpenseIcon(store: store, expense: expense),
+              ),
+              const SizedBox(width: 10),
+              Flexible(
+                child: ShelfAmount(
+                  text: formatPaymentAmount(
+                    BigInt.from(expense.amountCents),
+                    Localizations.localeOf(context),
+                  ),
+                  style: HaloTypography.detailTotal(
+                    context,
+                    HaloColors.of(context),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
         PaymentProperties(rows: rows),

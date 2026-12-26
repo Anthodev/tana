@@ -1,11 +1,68 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../halo/halo.dart';
+import '../l10n/l10n.dart';
+import 'expense_icon.dart';
+import 'recurrence.dart';
 
-const String paymentRecurrenceLabel = 'Récurrence';
-const String paymentDateLabel = 'Date du paiement';
-const String preorderReleaseDateLabel = 'Date de sortie';
-const String firstChargeDateLabel = 'Date du premier prélèvement';
+/// Localized summary label for a recurring cadence (`Mensuelle` /
+/// `Monthly`, `Annuelle` / `Yearly`), distinct from the choice buttons
+/// (`Tous les mois` / `Every month`, `Tous les ans` / `Every year`).
+String formatRecurringCadence(
+  RecurrenceCadence cadence,
+  AppLocalizations strings,
+) => switch (cadence) {
+  RecurrenceCadence.monthly => strings.monthly,
+  RecurrenceCadence.yearly => strings.yearly,
+};
+
+/// Both confirmations keep the safe choice first and the actions visible
+/// independently of the scrollable message (which can include a long name).
+class PaymentDeleteDialog extends StatelessWidget {
+  const PaymentDeleteDialog({
+    super.key,
+    required this.title,
+    required this.message,
+    required this.onResponse,
+  });
+
+  final String title;
+  final Widget message;
+  final ValueChanged<bool> onResponse;
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    scrollable: true,
+    constraints: const BoxConstraints(maxWidth: 370),
+    insetPadding: EdgeInsets.symmetric(
+      horizontal: MediaQuery.sizeOf(context).width * .05,
+      vertical: 12,
+    ),
+    title: Text(title),
+    content: message,
+    actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+    actions: [
+      Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextButton(
+            autofocus: true,
+            style: paymentActionStyle(context),
+            onPressed: () => onResponse(false),
+            child: Text(context.l10n.cancel),
+          ),
+          const SizedBox(height: 14),
+          TextButton(
+            style: paymentActionStyle(context, destructive: true),
+            onPressed: () => onResponse(true),
+            child: Text(context.l10n.delete),
+          ),
+        ],
+      ),
+    ],
+  );
+}
 
 Future<DateTime?> pickEntryDate(
   BuildContext context, {
@@ -44,24 +101,26 @@ class PaymentPageLayout extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final gutter = (MediaQuery.sizeOf(context).width * 0.05).clamp(16.0, 25.0);
+    final gutter = MediaQuery.sizeOf(context).width <= 365 ? 16.0 : 20.0;
     return HaloScaffold(
-      child: Column(
-        children: [
-          HaloContent(
-            padding: EdgeInsets.fromLTRB(gutter, 6, gutter, 0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                HaloPageHeader(onBack: onBack, trailingLabel: stepLabel),
-              ],
+      child: FocusTraversalGroup(
+        // Scrolling above the keyboard must not reorder the wizard controls.
+        policy: WidgetOrderTraversalPolicy(),
+        child: Column(
+          children: [
+            HaloContent(
+              padding: EdgeInsets.fromLTRB(gutter, 6, gutter, 0),
+              child: HaloPageHeader(onBack: onBack, trailingLabel: stepLabel),
             ),
-          ),
-          Expanded(
-            child:
-                HaloContent(key: contentKey, scrollable: !sliverContent, child: child),
-          ),
-        ],
+            Expanded(
+              child: HaloContent(
+                key: contentKey,
+                scrollable: !sliverContent,
+                child: child,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -74,12 +133,14 @@ class PaymentHeading extends StatelessWidget {
     required this.title,
     this.focusTitle = true,
     this.focusNode,
+    this.composer,
   });
 
   final String eyebrow;
   final String title;
   final bool focusTitle;
   final FocusNode? focusNode;
+  final Widget? composer;
 
   @override
   Widget build(BuildContext context) {
@@ -90,8 +151,10 @@ class PaymentHeading extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        HaloEyebrow(text: eyebrow),
-        const SizedBox(height: 6),
+        if (composer == null) ...[
+          HaloEyebrow(text: eyebrow),
+          const SizedBox(height: 6),
+        ],
         if (focusTitle)
           Focus(
             focusNode: focusNode,
@@ -101,6 +164,16 @@ class PaymentHeading extends StatelessWidget {
           )
         else
           heading,
+        if (composer != null) ...[
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              composer!,
+              const SizedBox(width: 9),
+              Expanded(child: HaloEyebrow(text: eyebrow)),
+            ],
+          ),
+        ],
       ],
     );
   }
@@ -114,13 +187,16 @@ class PaymentProperties extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final line = HaloColors.of(context).line;
-    return Column(
-      children: [
-        for (var index = 0; index < rows.length; index++) ...[
-          if (index != 0) Divider(height: 1, thickness: 1, color: line),
-          rows[index],
+    return HaloPanel(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Column(
+        children: [
+          for (var index = 0; index < rows.length; index++) ...[
+            if (index != 0) Divider(height: 1, thickness: 1, color: line),
+            rows[index],
+          ],
         ],
-      ],
+      ),
     );
   }
 }
@@ -148,7 +224,11 @@ class PaymentProperty extends StatelessWidget {
           flex: 2,
           child: Text(
             label,
-            style: TextStyle(color: colors.soft, fontSize: 14),
+            style: TextStyle(
+              color: colors.muted,
+              fontSize: 14.4,
+              fontWeight: FontWeight.w400,
+            ),
           ),
         ),
         const SizedBox(width: 12),
@@ -159,7 +239,7 @@ class PaymentProperty extends StatelessWidget {
             textAlign: TextAlign.end,
             style: TextStyle(
               color: colors.ink,
-              fontSize: 14,
+              fontSize: 15,
               fontWeight: FontWeight.w600,
               fontFeatures: HaloTypography.tabularFigures,
             ),
@@ -167,12 +247,10 @@ class PaymentProperty extends StatelessWidget {
         ),
         if (onPressed != null) ...[
           const SizedBox(width: 8),
-          ExcludeSemantics(
-            child: Icon(
-              Icons.edit_calendar_outlined,
-              size: 18,
-              color: colors.dateInk,
-            ),
+          ExpenseGlyph(
+            kind: ExpenseGlyphKind.edit,
+            size: 18,
+            color: colors.accent,
           ),
         ],
       ],
@@ -194,23 +272,30 @@ ButtonStyle paymentControlStyle(
   required EdgeInsetsGeometry padding,
   required double minHeight,
   BorderSide restingSide = BorderSide.none,
+  Color? background,
+  Color? foreground,
+  double radius = 12,
 }) {
   final colors = HaloColors.of(context);
   return ButtonStyle(
     shape: WidgetStatePropertyAll(
-      RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
+      RoundedRectangleBorder(borderRadius: BorderRadius.circular(radius)),
     ),
     minimumSize: WidgetStatePropertyAll(Size(44, minHeight)),
     visualDensity: VisualDensity.standard,
     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
     padding: WidgetStatePropertyAll(padding),
-    foregroundColor: WidgetStatePropertyAll(colors.ink),
+    foregroundColor: WidgetStateProperty.resolveWith(
+      (states) => states.contains(WidgetState.pressed)
+          ? colors.accent
+          : foreground ?? colors.ink,
+    ),
     backgroundColor: WidgetStateProperty.resolveWith((states) {
       if (states.contains(WidgetState.pressed) ||
           states.contains(WidgetState.hovered)) {
         return colors.wash;
       }
-      return Colors.transparent;
+      return background ?? Colors.transparent;
     }),
     overlayColor: const WidgetStatePropertyAll(Colors.transparent),
     side: WidgetStateProperty.resolveWith((states) {
@@ -224,6 +309,26 @@ ButtonStyle paymentControlStyle(
   );
 }
 
+ButtonStyle paymentActionStyle(
+  BuildContext context, {
+  bool destructive = false,
+}) {
+  final colors = HaloColors.of(context);
+  return paymentControlStyle(
+    context,
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+    minHeight: 52,
+    background: destructive ? null : colors.shade,
+    foreground: destructive ? colors.danger : colors.ink,
+  ).copyWith(
+    textStyle: const WidgetStatePropertyAll(
+      TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+    ),
+  );
+}
+
+enum PaymentChoiceLayout { choice, card, line }
+
 class PaymentChoice extends StatelessWidget {
   const PaymentChoice({
     super.key,
@@ -231,6 +336,7 @@ class PaymentChoice extends StatelessWidget {
     this.semanticsLabel,
     this.icon,
     this.image,
+    this.layout = PaymentChoiceLayout.choice,
     this.labelMaxLines,
     this.checked,
     this.focusNode,
@@ -241,6 +347,7 @@ class PaymentChoice extends StatelessWidget {
   final String? semanticsLabel;
   final IconData? icon;
   final Widget? image;
+  final PaymentChoiceLayout layout;
   final int? labelMaxLines;
   final bool? checked;
   final FocusNode? focusNode;
@@ -249,79 +356,86 @@ class PaymentChoice extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = HaloColors.of(context);
-    final icon = this.icon;
-    final decoration =
+    final leading =
         image ??
-        (icon == null ? null : Icon(icon, size: 26, color: colors.dateInk));
-    final labelOverflow = labelMaxLines == null ? null : TextOverflow.ellipsis;
+        (icon == null ? null : Icon(icon, size: 24, color: colors.day));
+    final card = layout == PaymentChoiceLayout.card;
+    final line = layout == PaymentChoiceLayout.line;
+    final labelText = Text(
+      label,
+      semanticsLabel: semanticsLabel,
+      textAlign: card ? TextAlign.center : TextAlign.start,
+      maxLines: labelMaxLines,
+      overflow: labelMaxLines == null ? null : TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: card
+            ? 14
+            : line
+            ? 16
+            : 17,
+        fontWeight: FontWeight.w600,
+        height: 1.3,
+      ),
+    );
     final checked = this.checked;
-    final key = SizedBox(
+    final key = Container(
       width: double.infinity,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: checked == true ? colors.wash : null,
-          gradient: checked == true
-              ? null
-              : LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: colors.keyFace,
-                ),
-          borderRadius: BorderRadius.circular(13),
-          boxShadow: [colors.panelShadow],
+      decoration: line
+          ? BoxDecoration(
+              border: Border(bottom: BorderSide(color: colors.line)),
+            )
+          : null,
+      child: OutlinedButton(
+        focusNode: focusNode,
+        onPressed: onPressed,
+        style: paymentControlStyle(
+          context,
+          padding: line
+              ? const EdgeInsets.symmetric(vertical: 10)
+              : const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          minHeight: line
+              ? 64
+              : card
+              ? 102
+              : 78,
+          radius: line ? 0 : 12,
+          background: line ? null : colors.shade,
         ),
-        child: OutlinedButton(
-          focusNode: focusNode,
-          onPressed: onPressed,
-          style: paymentControlStyle(
-            context,
-            padding: const EdgeInsets.all(14),
-            minHeight: decoration == null ? 52 : 92,
-            restingSide: BorderSide(
-              color: checked == true ? colors.accent : colors.inputRim,
-            ),
-          ),
-          child: checked == null
-              ? Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (decoration != null) ...[
-                      ExcludeSemantics(
-                        child: SizedBox.square(dimension: 26, child: decoration),
-                      ),
-                      const SizedBox(height: 7),
-                    ],
-                    Text(
-                      label,
-                      semanticsLabel: semanticsLabel,
-                      textAlign: TextAlign.center,
-                      maxLines: labelMaxLines,
-                      overflow: labelOverflow,
-                    ),
+        child: card
+            ? Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (leading != null) ...[
+                    ExcludeSemantics(child: leading),
+                    const SizedBox(height: 5),
                   ],
-                )
-              : Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        label,
-                        semanticsLabel: semanticsLabel,
-                        maxLines: labelMaxLines,
-                        overflow: labelOverflow,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    ExcludeSemantics(
-                      child: Icon(
-                        checked
-                            ? Icons.check_box_outlined
-                            : Icons.check_box_outline_blank,
-                        color: checked ? colors.accent : colors.dateInk,
-                      ),
-                    ),
+                  labelText,
+                ],
+              )
+            : Row(
+                children: [
+                  if (leading != null) ...[
+                    ExcludeSemantics(child: leading),
+                    const SizedBox(width: 14),
                   ],
-                ),
-        ),
+                  Expanded(child: labelText),
+                  const SizedBox(width: 10),
+                  ExcludeSemantics(
+                    child: checked == null
+                        ? Icon(
+                            Icons.chevron_right,
+                            size: 17,
+                            color: colors.muted,
+                          )
+                        : Icon(
+                            checked
+                                ? Icons.check_box_outlined
+                                : Icons.check_box_outline_blank,
+                            color: checked ? colors.accent : colors.day,
+                          ),
+                  ),
+                ],
+              ),
       ),
     );
     if (checked == null) return key;

@@ -11,6 +11,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:tana/halo/halo.dart';
+import 'package:tana/l10n/app_language.dart';
+import 'package:tana/l10n/l10n.dart';
 import 'package:tana/main.dart';
 import 'package:tana/payments/payment.dart';
 import 'package:tana/payments/payment_format.dart';
@@ -22,6 +24,13 @@ import 'package:tana/settings/settings_page.dart';
 import 'package:tana/settings/source_logo_picker_page.dart';
 import 'package:tana/settings/sources_page.dart';
 
+const _fr = Locale('fr', 'FR');
+
+void _systemLocale(WidgetTester tester, Locale locale) {
+  tester.platformDispatcher.localesTestValue = [locale];
+  addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+}
+
 /// The Home month controls are `material_ui` [Tooltip]s with their semantics
 /// excluded, so `find.byTooltip` (which reads the framework tooltip) misses
 /// them.
@@ -29,11 +38,13 @@ Finder _monthControl(String label) => find.byWidgetPredicate(
   (widget) => widget is Tooltip && widget.message == label,
 );
 
-/// Background painted behind the Home month title. Only the calendar month
-/// carries the solid indigo cue; every browsed month stays undecorated.
-BoxDecoration _monthTitleCue(WidgetTester tester) => tester
-    .widget<DecoratedBox>(find.byKey(const ValueKey('home-month-title-cue')))
-    .decoration as BoxDecoration;
+/// Today is marked on its shelf even if a pinned month became current.
+Color _todayColor(WidgetTester tester) =>
+    (tester
+                .widget<Container>(find.byKey(const ValueKey('shelf-today')))
+                .decoration
+            as BoxDecoration)
+        .color!;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -120,17 +131,20 @@ void main() {
     onOpenExpense,
     ThemeMode themeMode = ThemeMode.light,
     double textScale = 1,
+    bool reduceMotion = false,
   }) {
     return MaterialApp(
       locale: const Locale('fr', 'FR'),
-      supportedLocales: const <Locale>[Locale('fr', 'FR')],
-      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      supportedLocales: supportedAppLocales,
+      localizationsDelegates: appLocalizationsDelegates,
       theme: HaloTheme.light,
       darkTheme: HaloTheme.dark,
       themeMode: themeMode,
       builder: (context, child) => MediaQuery(
-        data: MediaQuery.of(context)
-            .copyWith(textScaler: TextScaler.linear(textScale)),
+        data: MediaQuery.of(context).copyWith(
+          textScaler: TextScaler.linear(textScale),
+          disableAnimations: reduceMotion,
+        ),
         child: child!,
       ),
       home: Builder(
@@ -140,6 +154,7 @@ void main() {
           onAddPayment: onAddPayment ?? (_) async => null,
           onOpenExpense: onOpenExpense ?? (_, _, _) async {},
           onThemeLoaded: (_) {},
+          onLanguageLoaded: (_) {},
           onOpenSettings: (openedStore, include, commit) =>
               Navigator.of(context).push<void>(
                 MaterialPageRoute<void>(
@@ -148,6 +163,10 @@ void main() {
                     themeMode: AlwaysStoppedAnimation<ThemeMode>(themeMode),
                     onCommit: commit,
                     onThemeCommit: openedStore.setThemeMode,
+                    language: const AlwaysStoppedAnimation(AppLanguage.fr),
+                    onLanguageCommit: openedStore.setLanguage,
+                    readAddOnLeft: openedStore.readAddOnLeft,
+                    onAddOnLeftCommit: openedStore.setAddOnLeft,
                     onOpenSources: () => Navigator.of(context).push<void>(
                       MaterialPageRoute<void>(
                         builder: (_) => SourcesPage(store: openedStore),
@@ -192,6 +211,396 @@ void main() {
     addTearDown(tester.view.reset);
   }
 
+  testWidgets('shelf FAB honours persisted side, settings and safe edges', (
+    tester,
+  ) async {
+    setSurface(tester, const Size(390, 844));
+    tester.view.padding = const FakeViewPadding(left: 6, right: 8, bottom: 22);
+    await openTestStore(tester);
+    await tester.runAsync(() async {
+      await store!.setAddOnLeft(true);
+      for (var i = 1; i <= 12; i++) {
+        await store!.addPayment(
+          name: 'Achat $i',
+          amountCents: 100,
+          date: DateTime(2026, 12, i),
+        );
+      }
+    });
+    final adding = Completer<bool?>();
+    var adds = 0;
+    await tester.pumpWidget(
+      buildApp(
+        openStore: () async => store!,
+        now: () => DateTime(2026, 12, 12),
+        onAddPayment: (_) {
+          adds++;
+          return adding.future;
+        },
+      ),
+    );
+    await pumpUntilIdle(tester);
+    final fab = find.bySemanticsLabel('Ajouter une dépense');
+    expect(tester.getRect(fab), const Rect.fromLTWH(26, 746, 56, 56));
+    await tester.tap(find.bySemanticsLabel('Réglages'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Droite'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Retour'));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(fab), const Rect.fromLTWH(306, 746, 56, 56));
+    await tester.drag(find.text('À recevoir'), const Offset(0, -1600));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getBottomLeft(find.text('Achat 12')).dy,
+      lessThan(tester.getTopLeft(fab).dy),
+    );
+    await tester.tap(fab);
+    await tester.tap(fab);
+    await tester.pump();
+    expect(adds, 1);
+    adding.complete(true);
+    await pumpUntilIdle(tester);
+    expect(
+      tester
+          .getRect(find.text('Fiche enregistrée.'))
+          .overlaps(tester.getRect(fab)),
+      isFalse,
+    );
+    await disposeApp(tester);
+  });
+
+  for (final (height, bottom) in [(440.0, 0.0), (440.0, 24.0), (640.0, 0.0)]) {
+    testWidgets(
+      'six-week fold stays clear of FAB fade at 320 × $height (inset $bottom)',
+      (tester) async {
+        setSurface(tester, Size(320, height));
+        tester.view.padding = FakeViewPadding(bottom: bottom);
+        await openTestStore(tester);
+        await tester.pumpWidget(
+          buildApp(
+            openStore: () async => store!,
+            now: () => DateTime(2026, 8, 1),
+          ),
+        );
+        await pumpUntilIdle(tester);
+        final collapsed = find.text('Voir tout le mois');
+        final title = find.text('Août 2026');
+        final initialTop = tester.getTopLeft(title).dy;
+        expect(find.text('31'), findsNothing);
+
+        await tester.tap(collapsed);
+        await tester.pumpAndSettle();
+        expect(find.text('31'), findsOneWidget);
+        final fold = find.widgetWithText(TextButton, 'Replier le mois');
+        expect(
+          tester.getRect(fold).bottom,
+          lessThanOrEqualTo(height - bottom - 80),
+        );
+        if (height == 640) expect(tester.getTopLeft(title).dy, initialTop);
+
+        await tester.tap(fold);
+        await tester.pumpAndSettle();
+        expect(find.text('31'), findsNothing);
+        expect(collapsed.hitTestable(), findsOneWidget);
+        expect(title, findsOneWidget);
+
+        await disposeApp(tester);
+      },
+    );
+  }
+
+  testWidgets('shelf exclusive preorder and gestures at 320 dp', (
+    tester,
+  ) async {
+    setSurface(tester, const Size(320, 640));
+    await openTestStore(tester);
+    await tester.runAsync(() async {
+      await store!.setIncludePreorders(false);
+      await store!.addPayment(
+        name: 'Vinyle',
+        amountCents: 2500,
+        isPreorder: true,
+        date: DateTime(2026, 12, 6),
+      );
+    });
+    final detail = Completer<void>();
+    var opens = 0;
+    await tester.pumpWidget(
+      buildApp(
+        openStore: () async => store!,
+        now: () => DateTime(2026, 12, 6),
+        onOpenExpense: (_, expense, _) {
+          opens++;
+          return detail.future;
+        },
+      ),
+    );
+    await pumpUntilIdle(tester);
+    final slot = find.bySemanticsLabel(
+      '6 décembre 2026 · Précommande · Vinyle · Hors total',
+    );
+    expect(tester.getSize(slot).width, greaterThanOrEqualTo(44));
+    expect(tester.getSize(slot).height, greaterThanOrEqualTo(44));
+    await tester.tap(slot);
+    await tester.tap(slot);
+    await tester.pump();
+    expect(opens, 1);
+    detail.complete();
+    await pumpUntilIdle(tester);
+    expect(
+      tester.getSemantics(slot).getSemanticsData().flagsCollection.isFocused,
+      Tristate.isTrue,
+    );
+    await tester.drag(find.text('4'), const Offset(-55, 0));
+    await tester.drag(find.text('4'), const Offset(-80, 50));
+    await tester.drag(find.text('Vinyle'), const Offset(-100, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('Décembre 2026'), findsOneWidget);
+    await tester.drag(find.text('4'), const Offset(100, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('Novembre 2026'), findsOneWidget);
+    expect(find.text('1'), findsOneWidget);
+    expect(find.text('2'), findsNothing);
+    expect(slot, findsNothing);
+    await disposeApp(tester);
+  });
+
+  testWidgets('keyboard Back restores each list row and its scroll position', (
+    tester,
+  ) async {
+    setSurface(tester, const Size(320, 640));
+    await openTestStore(tester);
+    await tester.runAsync(() async {
+      for (var i = 1; i <= 12; i++) {
+        await store!.addPayment(
+          name: 'Achat $i',
+          amountCents: 100,
+          date: DateTime(2026, 12, i),
+        );
+      }
+      await store!.addRecurringCharge(
+        kind: RecurringKind.subscription,
+        name: 'Mensuel',
+        amountCents: 200,
+        cadence: RecurrenceCadence.monthly,
+        firstChargeOn: DateTime(2026, 12, 13),
+      );
+    });
+    _systemLocale(tester, _fr);
+    await tester.pumpWidget(
+      MainApp(openStore: () async => store!, now: () => DateTime(2026, 12, 12)),
+    );
+    await pumpUntilIdle(tester);
+
+    for (final name in ['Achat 8', 'Mensuel']) {
+      final row = find.text(name);
+      await tester.ensureVisible(row);
+      final opener = Focus.of(tester.element(row));
+      opener.requestFocus();
+      await tester.pumpAndSettle();
+      final top = tester.getTopLeft(row).dy;
+      expect(find.text('Décembre 2026').hitTestable(), findsNothing);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+
+      final back = find.text('Retour');
+      Focus.of(tester.element(back)).requestFocus();
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+
+      expect(back, findsNothing);
+      expect(opener.hasPrimaryFocus, isTrue, reason: name);
+      expect(tester.getTopLeft(row).dy, top);
+    }
+
+    await disposeApp(tester);
+  });
+
+  for (final fromDay in [true, false]) {
+    testWidgets(
+      'shelf falls back to the heading when its ${fromDay ? 'day' : 'row'} opener was deleted',
+      (tester) async {
+        setSurface(tester, const Size(390, 844));
+        await openTestStore(tester);
+        await tester.runAsync(() async {
+          await store!.addPayment(
+            name: 'Effacé',
+            amountCents: 100,
+            date: DateTime(2026, 12, 12),
+          );
+        });
+        await tester.pumpWidget(
+          buildApp(
+            openStore: () async => store!,
+            now: () => DateTime(2026, 12, 12),
+            onOpenExpense: (store, expense, onChanged) async {
+              await store.deletePayment(expense.id);
+              await onChanged();
+            },
+          ),
+        );
+        await pumpUntilIdle(tester);
+        await tester.tap(
+          fromDay
+              ? find.bySemanticsLabel(RegExp('12 décembre 2026 ·'))
+              : find.text('Effacé'),
+        );
+        await pumpUntilIdle(tester);
+        expect(find.text('Effacé'), findsNothing);
+        expect(
+          FocusManager.instance.primaryFocus?.debugLabel,
+          'home-month-title',
+        );
+        expect(tester.takeException(), isNull);
+        await disposeApp(tester);
+      },
+    );
+  }
+
+  testWidgets(
+    'shelf keeps an exact spoken total with large text and no motion',
+    (tester) async {
+      setSurface(tester, const Size(320, 640));
+      await openTestStore(tester);
+      const cents = 9223372036854775807;
+      await tester.runAsync(() async {
+        for (final name in ['Carnet', 'Ticket']) {
+          await store!.addPayment(
+            name: name,
+            amountCents: cents,
+            date: DateTime(2026, 12, 12),
+          );
+        }
+      });
+      await tester.pumpWidget(
+        buildApp(
+          openStore: () async => store!,
+          now: () => DateTime(2026, 12, 12),
+          textScale: 1.6,
+          reduceMotion: true,
+        ),
+      );
+      await pumpUntilIdle(tester);
+      final amount = formatPaymentAmount(BigInt.from(cents) * BigInt.two, _fr);
+      expect(find.bySemanticsLabel(amount), findsOneWidget);
+      expect(tester.getSize(find.text(amount)).height, greaterThan(40));
+      expect(tester.getSize(find.text(amount)).width, lessThanOrEqualTo(288));
+      final fab = find.bySemanticsLabel('Ajouter une dépense');
+      final gesture = await tester.startGesture(tester.getCenter(fab));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(
+        tester
+            .widget<AnimatedScale>(
+              find.descendant(of: fab, matching: find.byType(AnimatedScale)),
+            )
+            .scale,
+        1,
+      );
+      await gesture.cancel();
+      await tester.drag(find.text('10'), const Offset(-90, 0));
+      await pumpUntilIdle(tester);
+      expect(find.text('Janvier 2027'), findsOneWidget);
+      expect(find.bySemanticsLabel(amount), findsNothing);
+      expect(tester.takeException(), isNull);
+      await disposeApp(tester);
+    },
+  );
+
+  testWidgets('shelf follows Monday weeks without filtering the month', (
+    tester,
+  ) async {
+    setSurface(tester, const Size(390, 844));
+    await openTestStore(tester);
+    await tester.runAsync(() async {
+      await store!.addPayment(
+        name: 'Hors semaine',
+        amountCents: 100,
+        date: DateTime(2026, 12, 1),
+      );
+      await store!.addPayment(
+        name: 'Livre',
+        amountCents: 225,
+        date: DateTime(2026, 12, 13),
+        isPreorder: true,
+      );
+      await store!.addPayment(
+        name: 'Café',
+        amountCents: 300,
+        date: DateTime(2026, 12, 13),
+      );
+      await store!.addPayment(
+        name: 'Plus tard',
+        amountCents: 400,
+        date: DateTime(2027, 1, 18),
+      );
+      await store!.setIncludePreorders(false);
+    });
+    final opened = <String>[];
+    var now = DateTime(2026, 12, 13, 23, 59, 59);
+    await tester.pumpWidget(
+      buildApp(
+        openStore: () async => store!,
+        now: () => now,
+        onOpenExpense: (_, expense, _) async => opened.add(expense.name),
+      ),
+    );
+    await pumpUntilIdle(tester);
+    expect(find.text('7'), findsOneWidget);
+    expect(find.text('14'), findsNothing);
+    expect(find.text('Hors semaine'), findsOneWidget);
+    expect(find.text('4,00\u00a0€'), findsOneWidget);
+    final one = find.bySemanticsLabel(
+      '1 décembre 2026 · Paiement · Hors semaine · 1,00\u00a0€',
+    );
+    final many = find.bySemanticsLabel(
+      '13 décembre 2026 · Précommande · Livre, Paiement · Café · 3,00\u00a0€',
+    );
+    expect(one, findsNothing);
+    await tester.tap(many);
+    await tester.pumpAndSettle();
+    expect(find.text('13 décembre 2026'), findsOneWidget);
+    expect(find.text('Hors semaine'), findsNothing);
+    await tester.tap(find.text('Livre'));
+    await tester.pump();
+    expect(opened, ['Livre']);
+    expect(
+      Focus.of(tester.element(find.text('Livre'))).hasPrimaryFocus,
+      isTrue,
+    );
+    await tester.tap(find.text('Retour'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getSemantics(many).getSemanticsData().flagsCollection.isFocused,
+      Tristate.isTrue,
+    );
+    await tester.tap(find.text('Voir tout le mois'));
+    await tester.pumpAndSettle();
+    expect(find.text('31'), findsOneWidget);
+    await tester.tap(one);
+    await tester.pump();
+    expect(opened, ['Livre', 'Hors semaine']);
+    await tester.tap(find.text('Replier le mois'));
+    await tester.pumpAndSettle();
+    now = DateTime(2026, 12, 14);
+    await tester.pump(const Duration(seconds: 1));
+    await pumpUntilIdle(tester);
+    expect(find.text('14'), findsOneWidget);
+    expect(many, findsNothing);
+    await tester.drag(find.text('14'), const Offset(-96, 4));
+    await pumpUntilIdle(tester);
+    expect(find.text('Janvier 2027'), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('18 janvier 2027 ·')), findsOneWidget);
+    await tester.tap(find.text('Voir tout le mois'));
+    await tester.pumpAndSettle();
+    await tester.tap(_monthControl('Mois en cours'));
+    await pumpUntilIdle(tester);
+    expect(find.text('Voir tout le mois'), findsOneWidget);
+    expect(find.text('14'), findsOneWidget);
+    await disposeApp(tester);
+  });
+
   testWidgets('empty month shows total, add action and both empty panels', (
     tester,
   ) async {
@@ -210,7 +619,7 @@ void main() {
     expect(find.text('0,00\u00a0€'), findsOneWidget);
     expect(find.text('Aucune précommande ce mois-ci.'), findsOneWidget);
     expect(find.text('Aucune ce mois-ci.'), findsOneWidget);
-    expect(find.text('Ajouter une dépense'), findsOneWidget);
+    expect(find.bySemanticsLabel('Ajouter une dépense'), findsOneWidget);
     expect(find.text('00'), findsNWidgets(2));
 
     expect(
@@ -218,7 +627,7 @@ void main() {
       lessThanOrEqualTo(844),
     );
     expect(
-      tester.getBottomRight(find.text('Ajouter une dépense')).dy,
+      tester.getBottomRight(find.bySemanticsLabel('Ajouter une dépense')).dy,
       lessThanOrEqualTo(844),
     );
 
@@ -326,7 +735,7 @@ void main() {
     await pumpUntilIdle(tester);
     expect(find.text('0,00\u00a0€'), findsOneWidget);
 
-    await tester.tap(find.text('Ajouter une dépense'));
+    await tester.tap(find.bySemanticsLabel('Ajouter une dépense'));
     await tester.pump();
     expect(addStore, same(store));
 
@@ -365,7 +774,7 @@ void main() {
     );
     await pumpUntilIdle(tester);
 
-    await tester.tap(find.text('Ajouter une dépense'));
+    await tester.tap(find.bySemanticsLabel('Ajouter une dépense'));
     await tester.pump();
 
     await tester.runAsync(() async {
@@ -466,7 +875,7 @@ void main() {
     await pumpUntilIdle(tester);
     expect(find.text('0,00\u00a0€'), findsOneWidget);
 
-    await tester.tap(find.text('Ajouter une dépense'));
+    await tester.tap(find.bySemanticsLabel('Ajouter une dépense'));
     await tester.pump();
 
     // Resume starts a read that snapshots the still-empty month and stays
@@ -580,7 +989,10 @@ void main() {
       expect(find.text('Chargement…'), findsNothing);
       expect(find.text('Café'), findsOneWidget);
       expect(find.text('15,25\u00a0€'), findsNWidgets(2));
-
+      expect(
+        Focus.of(tester.element(find.text('Café'))).hasPrimaryFocus,
+        isTrue,
+      );
       await disposeApp(tester);
     },
   );
@@ -598,13 +1010,13 @@ void main() {
     );
     await pumpUntilCaptures(tester, gate, 1);
 
-    expect(find.text('Ajouter une dépense'), findsNothing);
+    expect(find.bySemanticsLabel('Ajouter une dépense'), findsNothing);
     expect(find.text('0,00\u00a0€'), findsNothing);
 
     expect(gate.releaseNext(), isTrue);
     await pumpUntilIdle(tester);
 
-    expect(find.text('Ajouter une dépense'), findsOneWidget);
+    expect(find.bySemanticsLabel('Ajouter une dépense'), findsOneWidget);
     expect(find.text('0,00\u00a0€'), findsOneWidget);
 
     await disposeApp(tester);
@@ -622,8 +1034,11 @@ void main() {
       buildApp(openStore: () async => store!, now: () => now),
     );
     await pumpUntilCaptures(tester, gate, 1);
+    // The capture landed after the gate's last frame; one more pump lifts
+    // the blank language-loading gate and shows the pending month.
+    await tester.pump();
     expect(find.text('Décembre 2026'), findsOneWidget);
-    expect(find.text('Ajouter une dépense'), findsNothing);
+    expect(find.bySemanticsLabel('Ajouter une dépense'), findsNothing);
 
     now = DateTime(2027, 1, 1, 0, 0, 1);
     await tester.pump(const Duration(seconds: 2));
@@ -657,15 +1072,18 @@ void main() {
     );
     await tester.pump();
 
+    // Backgrounded before the store opens: the blank language-loading gate
+    // shows neither month while paused, and no frame rolls the month over.
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
     opener.complete(store);
     await pumpUntilIdle(tester);
-    expect(find.text('Décembre 2026'), findsOneWidget);
+    expect(find.text('Décembre 2026'), findsNothing);
+    expect(find.bySemanticsLabel('Ajouter une dépense'), findsNothing);
 
     now = DateTime(2027, 1, 1, 0, 0, 5);
     await tester.pump(const Duration(seconds: 10));
     await pumpUntilIdle(tester);
-    expect(find.text('Décembre 2026'), findsOneWidget);
+    expect(find.text('Décembre 2026'), findsNothing);
     expect(find.text('Janvier 2027'), findsNothing);
 
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
@@ -706,13 +1124,13 @@ void main() {
     );
     await pumpUntilIdle(tester);
     expect(find.text('Décembre 2026'), findsOneWidget);
-    expect(find.text('Total du mois en cours'), findsOneWidget);
+    expect(find.bySemanticsLabel('Total du mois en cours'), findsOneWidget);
     expect(find.text('Café'), findsOneWidget);
     expect(_monthControl('Mois en cours'), findsNothing);
-    expect(_monthTitleCue(tester).color, HaloColors.light.haloBottom);
+    expect(_todayColor(tester), HaloColors.light.lacquer);
     expect(
       tester.widget<Text>(find.text('Décembre 2026')).style!.color,
-      Colors.white,
+      HaloColors.light.ink,
     );
 
     await tester.tap(find.byIcon(Icons.chevron_left_rounded));
@@ -721,28 +1139,28 @@ void main() {
     expect(find.text('Novembre'), findsOneWidget);
     expect(find.text('Café'), findsNothing);
     expect(find.text('9,00\u00a0€'), findsNWidgets(2));
-    expect(find.text('Total du mois en cours'), findsNothing);
-    expect(find.text('Total du mois'), findsOneWidget);
+    expect(find.bySemanticsLabel('Total du mois en cours'), findsNothing);
+    expect(find.bySemanticsLabel('Total du mois'), findsOneWidget);
     expect(
       tester.widget<Text>(find.text('Novembre 2026')).style!.color,
-      HaloColors.light.soft,
+      HaloColors.light.ink,
     );
-    expect(_monthTitleCue(tester).color, isNull);
+    expect(find.byKey(const ValueKey('shelf-today')), findsNothing);
     expect(_monthControl('Mois en cours'), findsOneWidget);
     expect(
-      tester.getBottomRight(find.text('Ajouter une dépense')).dy,
+      tester.getBottomRight(find.bySemanticsLabel('Ajouter une dépense')).dy,
       lessThanOrEqualTo(844),
     );
 
     // Stepping back onto the live month follows the clock again.
-    await tester.tap(find.byIcon(Icons.chevron_right_rounded));
+    await tester.tap(_monthControl('Mois suivant'));
     await pumpUntilIdle(tester);
     expect(find.text('Décembre 2026'), findsOneWidget);
     expect(find.text('Café'), findsOneWidget);
-    expect(find.text('Total du mois en cours'), findsOneWidget);
+    expect(find.bySemanticsLabel('Total du mois en cours'), findsOneWidget);
     expect(_monthControl('Mois en cours'), findsNothing);
 
-    await tester.tap(find.byIcon(Icons.chevron_right_rounded));
+    await tester.tap(_monthControl('Mois suivant'));
     await pumpUntilIdle(tester);
     expect(find.text('Janvier 2027'), findsOneWidget);
     expect(find.text('Janvier'), findsOneWidget);
@@ -910,25 +1328,25 @@ void main() {
     );
     await pumpUntilIdle(tester);
     expect(find.text('Décembre 2026'), findsOneWidget);
-    expect(find.text('Total du mois en cours'), findsOneWidget);
+    expect(find.bySemanticsLabel('Total du mois en cours'), findsOneWidget);
     expect(
       tester.widget<Text>(find.text('Décembre 2026')).style!.color,
-      Colors.white,
+      HaloColors.light.ink,
     );
-    expect(_monthTitleCue(tester).color, HaloColors.light.haloBottom);
+    expect(_todayColor(tester), HaloColors.light.lacquer);
 
-    await tester.tap(find.byIcon(Icons.chevron_right_rounded));
+    await tester.tap(_monthControl('Mois suivant'));
     await pumpUntilIdle(tester);
     expect(find.text('Janvier 2027'), findsOneWidget);
     expect(find.text('Janvier'), findsOneWidget);
     expect(_monthControl('Mois en cours'), findsOneWidget);
-    expect(find.text('Total du mois en cours'), findsNothing);
-    expect(find.text('Total du mois'), findsOneWidget);
+    expect(find.bySemanticsLabel('Total du mois en cours'), findsNothing);
+    expect(find.bySemanticsLabel('Total du mois'), findsOneWidget);
     expect(
       tester.widget<Text>(find.text('Janvier 2027')).style!.color,
-      HaloColors.light.soft,
+      HaloColors.light.ink,
     );
-    expect(_monthTitleCue(tester).color, isNull);
+    expect(find.byKey(const ValueKey('shelf-today')), findsNothing);
 
     // The clock enters the pinned month: the pin must survive the rollover.
     now = DateTime(2027, 1, 1, 0, 0, 1);
@@ -937,16 +1355,16 @@ void main() {
     expect(find.text('Janvier 2027'), findsOneWidget);
     expect(find.text('Février 2027'), findsNothing);
     expect(_monthControl('Mois en cours'), findsOneWidget);
-    // The eyebrow, not only the color, marks the calendar month.
-    expect(find.text('Total du mois en cours'), findsOneWidget);
-    expect(find.text('Total du mois'), findsNothing);
+    // The spoken label, not only the color, marks the calendar month.
+    expect(find.bySemanticsLabel('Total du mois en cours'), findsOneWidget);
+    expect(find.bySemanticsLabel('Total du mois'), findsNothing);
     expect(
       tester.widget<Text>(find.text('Janvier 2027')).style!.color,
-      Colors.white,
+      HaloColors.light.ink,
     );
     // The solid cue belongs to the calendar month even while the pin keeps
     // the arrows in place.
-    expect(_monthTitleCue(tester).color, HaloColors.light.haloBottom);
+    expect(_todayColor(tester), HaloColors.light.lacquer);
 
     // A later rollover still keeps the same pinned month.
     now = DateTime(2027, 2, 1, 0, 0, 1);
@@ -955,13 +1373,13 @@ void main() {
     expect(find.text('Janvier 2027'), findsOneWidget);
     expect(find.text('Février 2027'), findsNothing);
     expect(_monthControl('Mois en cours'), findsOneWidget);
-    expect(find.text('Total du mois en cours'), findsNothing);
-    expect(find.text('Total du mois'), findsOneWidget);
+    expect(find.bySemanticsLabel('Total du mois en cours'), findsNothing);
+    expect(find.bySemanticsLabel('Total du mois'), findsOneWidget);
     expect(
       tester.widget<Text>(find.text('Janvier 2027')).style!.color,
-      HaloColors.light.soft,
+      HaloColors.light.ink,
     );
-    expect(_monthTitleCue(tester).color, isNull);
+    expect(find.byKey(const ValueKey('shelf-today')), findsNothing);
 
     await tester.tap(_monthControl('Mois en cours'));
     await pumpUntilIdle(tester);
@@ -969,12 +1387,12 @@ void main() {
     expect(find.text('Février'), findsOneWidget);
     expect(find.text('Janvier'), findsNothing);
     expect(_monthControl('Mois en cours'), findsNothing);
-    expect(find.text('Total du mois en cours'), findsOneWidget);
+    expect(find.bySemanticsLabel('Total du mois en cours'), findsOneWidget);
     expect(
       tester.widget<Text>(find.text('Février 2027')).style!.color,
-      Colors.white,
+      HaloColors.light.ink,
     );
-    expect(_monthTitleCue(tester).color, HaloColors.light.haloBottom);
+    expect(_todayColor(tester), HaloColors.light.lacquer);
 
     await disposeApp(tester);
   });
@@ -1048,7 +1466,7 @@ void main() {
     await pumpUntilIdle(tester);
     expect(find.text('9,00\u00a0€'), findsNWidgets(2));
 
-    await tester.tap(find.text('Ajouter une dépense'));
+    await tester.tap(find.bySemanticsLabel('Ajouter une dépense'));
     await tester.pump();
     await tester.runAsync(() async {
       await store!.addPayment(
@@ -1111,7 +1529,7 @@ void main() {
     expect(find.text('Café'), findsNothing);
     expect(find.text('12,50\u00a0€'), findsNothing);
 
-    await tester.tap(find.byIcon(Icons.chevron_right_rounded));
+    await tester.tap(_monthControl('Mois suivant'));
     await tester.pump();
     await pumpUntilCaptures(tester, gate, 2);
     expect(find.text('Décembre 2026'), findsOneWidget);
@@ -1148,7 +1566,7 @@ void main() {
     await pumpUntilIdle(tester);
 
     expect(
-      find.bySemanticsLabel(formatPaymentMonth(DateTime(1, 1))),
+      find.bySemanticsLabel(formatPaymentMonth(DateTime(1, 1), _fr)),
       findsOneWidget,
     );
     expect(
@@ -1183,7 +1601,7 @@ void main() {
     await pumpUntilIdle(tester);
 
     expect(
-      find.bySemanticsLabel(formatPaymentMonth(DateTime(9999, 12))),
+      find.bySemanticsLabel(formatPaymentMonth(DateTime(9999, 12), _fr)),
       findsOneWidget,
     );
     expect(
@@ -1203,6 +1621,35 @@ void main() {
 
     await disposeApp(tester);
     semantics.dispose();
+  });
+
+  testWidgets('month navigation reaches saved entries beyond 2100', (
+    tester,
+  ) async {
+    setSurface(tester, const Size(390, 844));
+    await openTestStore(tester);
+    await tester.runAsync(() async {
+      await store!.addPayment(
+        name: 'Fiche future',
+        amountCents: 500,
+        date: DateTime(2101, 1, 3),
+      );
+    });
+    await tester.pumpWidget(
+      buildApp(openStore: () async => store!, now: () => DateTime(2100, 12, 5)),
+    );
+    await pumpUntilIdle(tester);
+
+    await tester.tap(find.bySemanticsLabel('Mois suivant'));
+    await pumpUntilIdle(tester);
+    expect(find.text('Janvier 2101'), findsOneWidget);
+    expect(find.text('Fiche future'), findsOneWidget);
+    await tester.tap(find.bySemanticsLabel('Mois précédent'));
+    await pumpUntilIdle(tester);
+    expect(find.text('Décembre 2100'), findsOneWidget);
+    expect(find.text('Fiche future'), findsNothing);
+
+    await disposeApp(tester);
   });
 
   testWidgets('month navigation fits a 320x640 screen', (tester) async {
@@ -1228,35 +1675,35 @@ void main() {
       lessThanOrEqualTo(640),
     );
     expect(
-      tester.getBottomRight(find.text('Ajouter une dépense')).dy,
+      tester.getBottomRight(find.bySemanticsLabel('Ajouter une dépense')).dy,
       lessThanOrEqualTo(640),
     );
 
     final eyebrowTop = tester
-        .getTopLeft(find.text('Total du mois en cours'))
+        .getTopLeft(find.bySemanticsLabel('Total du mois en cours'))
         .dy;
 
     await tester.tap(find.byIcon(Icons.chevron_left_rounded));
     await pumpUntilIdle(tester);
     expect(tester.takeException(), isNull);
     expect(find.text('Mai 2026'), findsOneWidget);
-    expect(find.text('Total du mois en cours'), findsNothing);
-    expect(find.text('Total du mois'), findsOneWidget);
+    expect(find.bySemanticsLabel('Total du mois en cours'), findsNothing);
+    expect(find.bySemanticsLabel('Total du mois'), findsOneWidget);
     final reset = _monthControl('Mois en cours');
     expect(reset, findsOneWidget);
     // The reset control lives in the heading row, never in a block of its own.
     expect(
       tester.getCenter(reset).dy,
-      tester.getCenter(find.byIcon(Icons.chevron_left_rounded)).dy,
+      tester.getCenter(find.bySemanticsLabel('Réglages')).dy,
     );
     // The test font wraps the title when the reset appears, so the month block
     // may grow by at most one wrapped line, never by a 44 px control row.
     expect(
-      tester.getTopLeft(find.text('Total du mois')).dy - eyebrowTop,
+      tester.getTopLeft(find.bySemanticsLabel('Total du mois')).dy - eyebrowTop,
       lessThan(24),
     );
     expect(
-      tester.getBottomRight(find.text('Ajouter une dépense')).dy,
+      tester.getBottomRight(find.bySemanticsLabel('Ajouter une dépense')).dy,
       lessThanOrEqualTo(640),
     );
 
@@ -1276,21 +1723,19 @@ void main() {
     expect(find.text('Juin 2026'), findsOneWidget);
 
     final eyebrowTop = tester
-        .getTopLeft(find.text('Total du mois en cours'))
+        .getTopLeft(find.bySemanticsLabel('Total du mois en cours'))
         .dy;
-    final nextRight = tester
-        .getRect(find.byIcon(Icons.chevron_right_rounded))
-        .right;
+    final nextRight = tester.getRect(_monthControl('Mois suivant')).right;
 
     await tester.tap(find.byIcon(Icons.chevron_left_rounded));
     await pumpUntilIdle(tester);
     expect(find.text('Mai 2026'), findsOneWidget);
     expect(_monthControl('Mois en cours'), findsOneWidget);
-    expect(tester.getTopLeft(find.text('Total du mois')).dy, eyebrowTop);
     expect(
-      tester.getRect(find.byIcon(Icons.chevron_right_rounded)).right,
-      nextRight,
+      tester.getTopLeft(find.bySemanticsLabel('Total du mois')).dy,
+      eyebrowTop,
     );
+    expect(tester.getRect(_monthControl('Mois suivant')).right, nextRight);
 
     await disposeApp(tester);
   });
@@ -1342,7 +1787,7 @@ void main() {
     expect(find.text('Impossible de charger les dépenses.'), findsOneWidget);
     expect(find.text('Réessayer'), findsOneWidget);
 
-    await tester.tap(find.text('Réglages'));
+    await tester.tap(find.bySemanticsLabel('Réglages'));
     await tester.pumpAndSettle();
     expect(find.byType(SettingsPage), findsOneWidget);
     await tester.tap(find.text('Retour'));
@@ -1364,7 +1809,7 @@ void main() {
     await tester.tap(find.text('Réessayer'));
     await tester.pump();
     expect(find.text('Impossible de charger les dépenses.'), findsNothing);
-    expect(find.text('Ajouter une dépense'), findsNothing);
+    expect(find.bySemanticsLabel('Ajouter une dépense'), findsNothing);
     expect(find.text('0,00\u00a0€'), findsNothing);
     await pumpUntilCaptures(tester, gate, 1);
 
@@ -1372,7 +1817,7 @@ void main() {
     await pumpUntilIdle(tester);
     expect(find.text('Décembre 2026'), findsOneWidget);
     expect(find.text('0,00\u00a0€'), findsOneWidget);
-    expect(find.text('Ajouter une dépense'), findsOneWidget);
+    expect(find.bySemanticsLabel('Ajouter une dépense'), findsOneWidget);
 
     await disposeApp(tester);
   });
@@ -1380,7 +1825,7 @@ void main() {
   const includedNote = 'Précommandes du mois incluses.';
   const excludedNote = 'Précommandes du mois exclues.';
   const preferenceLabel = 'Inclure les précommandes dans le total';
-  final settings = find.text('Réglages');
+  late final settings = find.bySemanticsLabel('Réglages');
   Finder preference() => find.bySemanticsLabel(preferenceLabel);
 
   void expectPreference(WidgetTester tester, {required bool included}) {
@@ -1395,73 +1840,116 @@ void main() {
     );
   }
 
-  for (final unmount in <bool>[false, true]) {
-    testWidgets(
-      unmount
-          ? 'closes the connection if Home unmounts while reading preferences'
-          : 'closes a preference-read failure and retries with a new connection',
-      (tester) async {
-        await openTestStore(tester);
-        final path = '${tempDirectory!.path}/tana.db';
-        await tester.runAsync(() async {
-          await store!.setIncludePreorders(false);
-          await store!.close();
-          store = null;
-        });
-        final preferences = _PreferenceGate()..read = Completer<void>();
-        final factory = _GatedDatabaseFactory(
-          databaseFactoryFfiNoIsolate,
-          _ReadGate(),
-          preferences: preferences,
-        );
-        final pending = preferences.read!;
-        await tester.runAsync(() async {
-          store = await PaymentStore.open(factory: factory, path: path);
-        });
-        await tester.pumpWidget(
-          buildApp(
-            openStore: () async => store!,
-            now: () => DateTime(2026, 12, 12),
-          ),
-        );
-        await pumpUntilIdle(tester);
-        expect(preferences.reads, 1);
-        final unadopted = factory.lastOpened;
-        expect(unadopted.isOpen, isTrue);
-        expect(find.text(includedNote), findsNothing);
-        expect(find.text(excludedNote), findsNothing);
-        await tester.tap(settings);
-        await tester.pump();
-        expect(find.byType(SettingsPage), findsNothing);
-
-        if (unmount) {
-          await disposeApp(tester);
-          pending.complete();
-          await pumpUntilIdle(tester);
-          expect(unadopted.isOpen, isFalse);
-        } else {
-          pending.completeError(StateError('preference unavailable'));
-          await pumpUntilIdle(tester);
-          expect(unadopted.isOpen, isFalse);
-          expect(
-            find.text('Impossible de charger les dépenses.'),
-            findsOneWidget,
+  for (final language in [true, false]) {
+    final stage = language ? 'language' : 'ledger preferences';
+    for (final unmount in [false, true]) {
+      testWidgets(
+        unmount
+            ? 'closes the connection if Home unmounts while reading $stage'
+            : 'closes a failed $stage read and retries with a new connection',
+        (tester) async {
+          await openTestStore(tester);
+          final path = '${tempDirectory!.path}/tana.db';
+          await tester.runAsync(() async {
+            await store!.setIncludePreorders(false);
+            await store!.setLanguage(AppLanguage.fr);
+            await store!.close();
+            store = null;
+          });
+          _systemLocale(tester, const Locale('en', 'US'));
+          final pending = Completer<void>();
+          final preferences = _PreferenceGate();
+          if (language) {
+            preferences.languageRead = pending;
+          } else {
+            preferences.read = pending;
+          }
+          final factory = _GatedDatabaseFactory(
+            databaseFactoryFfiNoIsolate,
+            _ReadGate(),
+            preferences: preferences,
           );
-          expect(find.text(includedNote), findsNothing);
-
-          preferences.read = null;
           await tester.runAsync(() async {
             store = await PaymentStore.open(factory: factory, path: path);
           });
-          await tester.tap(find.text('Réessayer'));
+          await tester.pumpWidget(
+            MainApp(
+              openStore: () async => store!,
+              now: () => DateTime(2026, 12, 12),
+            ),
+          );
           await pumpUntilIdle(tester);
-          expect(preferences.reads, 2);
-          expect(find.text(excludedNote), findsOneWidget);
-          expect(find.text('Ajouter une dépense'), findsOneWidget);
-          await disposeApp(tester);
-        }
-      },
-    );
+          expect(preferences.languageReads, 1);
+          expect(preferences.reads, language ? 0 : 1);
+          final unadopted = factory.lastOpened;
+          expect(unadopted.isOpen, isTrue);
+          expect(find.text(includedNote), findsNothing);
+          expect(find.text(excludedNote), findsNothing);
+          void expectBlankHome() {
+            expect(find.byType(Text), findsNothing);
+            for (final label in [
+              'Settings',
+              'Réglages',
+              'Add an expense',
+              'Ajouter une dépense',
+            ]) {
+              expect(find.bySemanticsLabel(label), findsNothing);
+            }
+          }
+
+          final fold = find.widgetWithText(TextButton, 'Voir tout le mois');
+          if (language) {
+            expectBlankHome();
+          } else {
+            expect(tester.widget<TextButton>(fold).onPressed, isNull);
+            await tester.tap(settings);
+            await tester.pump();
+            expect(find.byType(SettingsPage), findsNothing);
+          }
+
+          if (unmount) {
+            await disposeApp(tester);
+            pending.complete();
+            await pumpUntilIdle(tester);
+            expect(unadopted.isOpen, isFalse);
+          } else {
+            pending.completeError(StateError('preference unavailable'));
+            await pumpUntilIdle(tester);
+            expect(unadopted.isOpen, isFalse);
+            expect(
+              find.text(
+                language
+                    ? 'Could not load expenses.'
+                    : 'Impossible de charger les dépenses.',
+              ),
+              findsOneWidget,
+            );
+            expect(find.text(includedNote), findsNothing);
+
+            final retryLanguage = Completer<void>();
+            preferences.languageRead = retryLanguage;
+            preferences.read = null;
+            await tester.runAsync(() async {
+              store = await PaymentStore.open(factory: factory, path: path);
+            });
+            await tester.tap(find.text(language ? 'Retry' : 'Réessayer'));
+            await pumpUntilIdle(tester);
+            expect(preferences.languageReads, 2);
+            expectBlankHome();
+            retryLanguage.complete();
+            await pumpUntilIdle(tester);
+            expect(preferences.reads, language ? 1 : 2);
+            expect(tester.widget<TextButton>(fold).onPressed, isNotNull);
+            expect(find.text(excludedNote), findsOneWidget);
+            expect(
+              find.bySemanticsLabel('Ajouter une dépense'),
+              findsOneWidget,
+            );
+            await disposeApp(tester);
+          }
+        },
+      );
+    }
   }
 
   testWidgets('a pending setting blocks Back and repeat taps, then retries', (
@@ -1757,7 +2245,7 @@ void main() {
       ),
     );
     await pumpUntilIdle(tester);
-    await tester.tap(find.text('Réglages'));
+    await tester.tap(find.bySemanticsLabel('Réglages'));
     await tester.pumpAndSettle();
     final sourcesEntry = find.text('Sources');
     await tester.ensureVisible(sourcesEntry);
@@ -1906,6 +2394,9 @@ void main() {
     });
     await tester.pumpWidget(
       MaterialApp(
+        locale: const Locale('fr', 'FR'),
+        supportedLocales: supportedAppLocales,
+        localizationsDelegates: appLocalizationsDelegates,
         theme: HaloTheme.light,
         home: SourcesPage(store: store!),
         builder: (context, child) => _withLogoAssets(child!),
@@ -2024,6 +2515,9 @@ void main() {
     await openTestStore(tester);
     await tester.pumpWidget(
       MaterialApp(
+        locale: const Locale('fr', 'FR'),
+        supportedLocales: supportedAppLocales,
+        localizationsDelegates: appLocalizationsDelegates,
         theme: HaloTheme.dark,
         home: SourcesPage(store: store!),
         builder: (context, child) => _withLogoAssets(child!),
@@ -2056,9 +2550,12 @@ void main() {
     expect(tester.getRect(submit).bottom, lessThanOrEqualTo(346));
     expect(tester.getSize(submit).height, greaterThanOrEqualTo(44));
 
-    await tester.tap(find.text('Retour'));
+    await tester.tap(
+      find.descendant(of: dialog, matching: find.text('Annuler')),
+    );
     await tester.pumpAndSettle();
-    expect(find.text('Créer une source'), findsWidgets);
+    expect(dialog, findsNothing);
+    expect(find.text('Créer une source').hitTestable(), findsOneWidget);
     await disposeApp(tester);
   });
 
@@ -2099,25 +2596,25 @@ void main() {
           );
           await pumpUntilIdle(tester);
           expect(
-            _monthTitleCue(tester).color,
+            _todayColor(tester),
             mode == ThemeMode.dark
-                ? HaloColors.dark.dateFace
-                : HaloColors.light.haloBottom,
+                ? HaloColors.dark.lacquer
+                : HaloColors.light.lacquer,
           );
           expect(
             tester.widget<Text>(find.text('Décembre 2026')).style!.color,
-            Colors.white,
+            mode == ThemeMode.dark ? HaloColors.dark.ink : HaloColors.light.ink,
           );
 
           final total = entries.fold(
             BigInt.zero,
             (sum, payment) => sum + BigInt.from(payment.amountCents),
           );
-          final totalText = find.text(formatPaymentAmount(total));
+          final totalText = find.text(formatPaymentAmount(total, _fr));
           expect(totalText, count == 1 ? findsNWidgets(2) : findsOneWidget);
           if (size.height == 844) {
             for (final control in [
-              find.text('Ajouter une dépense'),
+              find.bySemanticsLabel('Ajouter une dépense'),
               totalText.first,
             ]) {
               expect(tester.getRect(control).top, greaterThanOrEqualTo(0));
@@ -2150,7 +2647,10 @@ void main() {
             expect(rect.left, greaterThanOrEqualTo(0));
             expect(rect.right, lessThanOrEqualTo(size.width));
             expect(rect.height, greaterThanOrEqualTo(44));
-            final amount = formatPaymentAmount(BigInt.from(entry.amountCents));
+            final amount = formatPaymentAmount(
+              BigInt.from(entry.amountCents),
+              _fr,
+            );
             final name = find.text(entry.name);
             if (count == 6) {
               expect(tester.getSize(name).height, greaterThan(20));
@@ -2169,8 +2669,8 @@ void main() {
             await tester.pumpAndSettle();
             expect(name.hitTestable(), findsOneWidget);
             final label = find.bySemanticsLabel(
-              'Sortie le ${formatPaymentLongDate(last.date)}, ${last.name}, '
-              '${formatPaymentAmount(BigInt.from(last.amountCents))}',
+              'Sortie le ${formatPaymentLongDate(last.date, _fr)}, ${last.name}, '
+              '${formatPaymentAmount(BigInt.from(last.amountCents), _fr)}',
             );
             expect(label, findsOneWidget);
             expect(
@@ -2287,6 +2787,9 @@ void main() {
     var taps = 0;
     await tester.pumpWidget(
       MaterialApp(
+        locale: const Locale('fr', 'FR'),
+        supportedLocales: supportedAppLocales,
+        localizationsDelegates: appLocalizationsDelegates,
         theme: HaloTheme.light,
         home: Scaffold(
           body: Center(
@@ -2344,7 +2847,7 @@ void main() {
 
     expect(find.text('Impossible de charger les dépenses.'), findsOneWidget);
     expect(find.text('Réessayer'), findsOneWidget);
-    expect(find.text('Ajouter une dépense'), findsNothing);
+    expect(find.bySemanticsLabel('Ajouter une dépense'), findsNothing);
 
     await tester.tap(find.text('Réessayer'));
     await pumpUntilIdle(tester);
@@ -2352,7 +2855,7 @@ void main() {
     expect(attempts, 2);
     expect(find.text('Impossible de charger les dépenses.'), findsNothing);
     expect(find.text('Décembre 2026'), findsOneWidget);
-    expect(find.text('Ajouter une dépense'), findsOneWidget);
+    expect(find.bySemanticsLabel('Ajouter une dépense'), findsOneWidget);
 
     await disposeApp(tester);
   });
@@ -2370,13 +2873,13 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.text('Ajouter une dépense'), findsNothing);
+    expect(find.bySemanticsLabel('Ajouter une dépense'), findsNothing);
     expect(find.text('0,00\u00a0€'), findsNothing);
 
     opener.complete(store);
     await pumpUntilIdle(tester);
 
-    expect(find.text('Ajouter une dépense'), findsOneWidget);
+    expect(find.bySemanticsLabel('Ajouter une dépense'), findsOneWidget);
     expect(find.text('0,00\u00a0€'), findsOneWidget);
 
     await disposeApp(tester);
@@ -2437,11 +2940,13 @@ void main() {
     expect(find.text('31 déc.'), findsOneWidget);
 
     expect(
-      find.bySemanticsLabel('30 déc., Netflix, Abonnement, 12,50\u00a0€'),
+      find.bySemanticsLabel(
+        '30 décembre 2026, Netflix, Abonnement, 12,50\u00a0€',
+      ),
       findsOneWidget,
     );
     expect(
-      find.bySemanticsLabel('31 déc., Loyer, Paiement, 8,00\u00a0€'),
+      find.bySemanticsLabel('31 décembre 2026, Loyer, Paiement, 8,00\u00a0€'),
       findsOneWidget,
     );
 
@@ -2532,15 +3037,19 @@ void main() {
         );
 
         final row = find.bySemanticsLabel(
-          '12 déc., $longName, Abonnement, 12,50\u00a0€',
+          '12 décembre 2026, $longName, Abonnement, 12,50\u00a0€',
         );
         expect(row, findsOneWidget);
         expect(tester.getSize(row).height, greaterThanOrEqualTo(44));
 
-        await tester.ensureVisible(find.text('Ajouter une dépense'));
+        await tester.ensureVisible(
+          find.bySemanticsLabel('Ajouter une dépense'),
+        );
         await pumpUntilIdle(tester);
         expect(
-          tester.getBottomRight(find.text('Ajouter une dépense')).dy,
+          tester
+              .getBottomRight(find.bySemanticsLabel('Ajouter une dépense'))
+              .dy,
           lessThanOrEqualTo(size.height),
         );
 
@@ -2571,13 +3080,13 @@ void main() {
   };
 
   CheckedState checkedTheme(WidgetTester tester, ThemeMode mode) => tester
-      .getSemantics(find.bySemanticsLabel(themeLabel(mode)))
+      .getSemantics(themeRadio(mode))
       .getSemanticsData()
       .flagsCollection
       .isChecked;
 
   bool themeSaveSettled(WidgetTester tester, ThemeMode mode) {
-    final radio = find.bySemanticsLabel(themeLabel(mode));
+    final radio = themeRadio(mode);
     if (radio.evaluate().isEmpty) return false;
     final data = tester.getSemantics(radio).getSemanticsData();
     return data.hasAction(SemanticsAction.tap) &&
@@ -2618,6 +3127,7 @@ void main() {
             mode == ThemeMode.dark ? Brightness.light : Brightness.dark;
         addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
 
+        _systemLocale(tester, _fr);
         await tester.pumpWidget(
           MainApp(
             openStore: () async => store!,
@@ -2633,7 +3143,7 @@ void main() {
           expected.paper,
         );
 
-        await tester.tap(find.text('Réglages'));
+        await tester.tap(find.bySemanticsLabel('Réglages'));
         await tester.pumpAndSettle();
         expect(find.byType(SettingsPage), findsOneWidget);
         expect(
@@ -2656,7 +3166,11 @@ void main() {
         );
         final checked = <ThemeMode>[];
         for (final choice in ThemeMode.values) {
-          expect(find.text(themeLabel(choice)), findsOneWidget);
+          final label = find.descendant(
+            of: themeRadio(choice),
+            matching: find.text(themeLabel(choice)),
+          );
+          expect(label, findsOneWidget);
           expect(themeRadio(choice), findsOneWidget);
           await tester.ensureVisible(themeRadio(choice));
           expect(themeRadio(choice).hitTestable(), findsOneWidget);
@@ -2669,9 +3183,7 @@ void main() {
             greaterThanOrEqualTo(44),
           );
           expect(
-            tester
-                .renderObject<RenderParagraph>(find.text(themeLabel(choice)))
-                .didExceedMaxLines,
+            tester.renderObject<RenderParagraph>(label).didExceedMaxLines,
             isFalse,
           );
           if (checkedTheme(tester, choice) == CheckedState.isTrue) {
@@ -2730,6 +3242,12 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.tab);
         await tester.pumpAndSettle();
         expect(
+          FocusManager.instance.primaryFocus?.debugLabel,
+          'settings-add-right',
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+        expect(
           Focus.of(tester.element(find.text(preferenceLabel))).hasPrimaryFocus,
           isTrue,
         );
@@ -2741,7 +3259,7 @@ void main() {
         expect(find.byType(SettingsPage), findsNothing);
         expect(FocusManager.instance.primaryFocus?.debugLabel, 'home-settings');
 
-        await tester.tap(find.text('Réglages'));
+        await tester.tap(find.bySemanticsLabel('Réglages'));
         await tester.pumpAndSettle();
         expect(find.byType(SettingsPage), findsOneWidget);
         await tester.binding.handlePopRoute();
@@ -2823,6 +3341,14 @@ class _ReadGate {
 }
 
 class _PreferenceGate {
+  Completer<void>? languageRead;
+  int languageReads = 0;
+
+  Future<void> beforeLanguageRead() async {
+    languageReads++;
+    await languageRead?.future;
+  }
+
   Completer<void>? read;
   Completer<void>? write;
   int reads = 0;
@@ -3006,7 +3532,9 @@ class _GatedDatabase implements Database {
     int? limit,
     int? offset,
   }) async {
-    if (table == 'ledger_preferences') {
+    if (table == 'language_preferences') {
+      await _preferences?.beforeLanguageRead();
+    } else if (table == 'ledger_preferences') {
       await _preferences?.beforeRead();
     }
     return _inner.query(

@@ -1,0 +1,285 @@
+{
+  "@@locale": "fr",
+  "back": "Retour",
+  "cancel": "Annuler",
+  "delete": "Supprimer",
+  "save": "Enregistrer",
+  "edit": "Modifier",
+  "create": "Créer",
+  "retry": "Réessayer",
+  "next": "Suivant",
+  "loading": "Chargement…",
+  "settings": "Réglages",
+  "preferences": "Préférences",
+  "theme": "Thème",
+  "themeDescription": "Suivre le système ou forcer un mode.",
+  "system": "Système",
+  "light": "Clair",
+  "dark": "Sombre",
+  "language": "Langue",
+  "french": "Français",
+  "english": "English",
+  "preferenceSaveError": "Impossible d’enregistrer la préférence.",
+  "addButtonPosition": "Position du bouton d’ajout",
+  "left": "Gauche",
+  "right": "Droite",
+  "addPositionLoadError": "Impossible de charger la position du bouton d’ajout.",
+  "addPositionReadError": "Impossible de lire la position du bouton d’ajout.",
+  "includePreorders": "Inclure les précommandes dans le total",
+  "includePreordersHelp": "Les précommandes restent visibles dans « À recevoir ».",
+  "currentMonth": "Mois en cours",
+  "previousMonth": "Mois précédent",
+  "nextMonth": "Mois suivant",
+  "monthlyTotal": "Total du mois",
+  "currentMonthTotal": "Total du mois en cours",
+  "preordersIncluded": "Précommandes du mois incluses.",
+  "preordersExcluded": "Précommandes du mois exclues.",
+  "expensesLoadError": "Impossible de charger les dépenses.",
+  "toReceive": "À recevoir",
+  "expenses": "Dépenses",
+  "noPreorders": "Aucune précommande ce mois-ci.",
+  "noExpenses": "Aucune ce mois-ci.",
+  "addExpense": "Ajouter une dépense",
+  "entrySaved": "Fiche enregistrée.",
+  "dailyTotal": "Total par jour",
+  "collapseMonth": "Replier le mois",
+  "showFullMonth": "Voir tout le mois",
+  "today": "Aujourd’hui",
+  "excludedFromTotal": "Hors total",
+  "dayEntryLabel": "{type} · {name}",
+  "@dayEntryLabel": {
+    "placeholders": {
+      "type": {
+        "type": "String"
+      },
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "dayLabel": "{date} · {names} · {amount}",
+  "@dayLabel": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      },
+      "names": {
+        "type": "String"
+      },
+      "amount": {
+        "type": "String"
+      }
+    }
+  },
+  "preorderEntryLabel": "Sortie le {date}, {name}, {amount}",
+  "@preorderEntryLabel": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      },
+      "name": {
+        "type": "String"
+      },
+      "amount": {
+        "type": "String"
+      }
+    }
+  },
+  "expenseEntryLabel": "{date}, {name}, {type}, {amount}",
+  "@expenseEntryLabel": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      },
+      "name": {
+        "type": "String"
+      },
+      "type": {
+        "type": "String"
+      },
+      "amount": {
+        "type": "String"
+      }
+    }
+  },
+  "payment": "Paiement",
+  "preorder": "Précommande",
+  "subscription": "Abonnement",
+  "recurrence": "Récurrence",
+  "once": "Une seule fois",
+  "oneOff": "Ponctuelle",
+  "monthly": "Mensuelle",
+  "yearly": "Annuelle",
+  "everyMonth": "Tous les mois",
+  "everyYear": "Tous les ans",
+  "paymentDate": "Date du paiement",
+  "releaseDate": "Date de sortie",
+  "firstChargeDate": "Date du premier prélèvement",
+  "chooseDate": "Choisir une date",
+  "amountLabel": "Montant (€)",
+  "amountHint": "0,00",
+  "invalidName": "Indiquez un nom.",
+  "invalidAmount": "Indiquez un montant supérieur à zéro.",
+  "entryType": "Type",
+  "service": "Service",
+  "name": "Nom",
+  "amount": "Montant",
+  "date": "Date",
+  "summary": "Récapitulatif",
+  "newEntry": "Nouvelle fiche",
+  "expenseType": "Type de dépense",
+  "serviceName": "Nom du service",
+  "expenseName": "Nom de la dépense",
+  "stepLabel": "Étape {number} · {label}",
+  "@stepLabel": {
+    "placeholders": {
+      "number": {
+        "type": "String"
+      },
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "source": "Source",
+  "chooseSource": "Choisir une source",
+  "selectedSource": "Source : {name}",
+  "@selectedSource": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "removeSource": "Retirer la source",
+  "other": "Autre",
+  "otherSourceLabel": "Autre : saisir un nom manuellement",
+  "favoriteSourceLabel": "{name}, source favorite",
+  "@favoriteSourceLabel": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "subscriptionSaveError": "Impossible d’enregistrer l’abonnement.",
+  "paymentSaveError": "Impossible d’enregistrer le paiement.",
+  "editEntry": "Modifier la fiche",
+  "saveChanges": "Enregistrer les modifications",
+  "deletePaymentTitle": "Supprimer ce paiement ?",
+  "deletePaymentMessage": "Ce paiement sera définitivement supprimé.",
+  "paymentDeleteError": "Impossible de supprimer le paiement.",
+  "amountCorrected": "Montant corrigé.",
+  "dueDate": "Échéance",
+  "recurrenceEnd": "Fin de la récurrence",
+  "effectiveDate": "Date d’effet",
+  "changeAmount": "Changer le montant",
+  "changeAmountHelp": "Le montant s’applique à partir de cette date, jusqu’au prochain changement prévu.",
+  "saveAmount": "Enregistrer le montant",
+  "stopRecurrence": "Arrêter la récurrence",
+  "stopRecurrenceHelp": "Les échéances à partir de cette date seront retirées. Les précédentes restent dans l’historique.",
+  "confirmStop": "Confirmer l’arrêt",
+  "correctAmount": "Corriger ce montant",
+  "correctAmountHelp": "Seul le montant de cette échéance sera corrigé.",
+  "saveCorrection": "Enregistrer la correction",
+  "dateNotChosen": "À choisir",
+  "invalidEffectiveDate": "Choisissez une date d’effet valide.",
+  "changeSaveError": "Impossible d’enregistrer la modification.",
+  "sources": "Sources",
+  "loadingSources": "Chargement des sources…",
+  "sourcesLoadError": "Impossible de charger les sources.",
+  "sourceUnavailable": "Cette source n’est plus disponible.",
+  "sourceCreated": "Source créée.",
+  "logoUpdated": "Logo mis à jour.",
+  "deleteSourceTitle": "Supprimer cette source ?",
+  "deleteSourceMessage": "Les fiches existantes seront conservées.",
+  "sourceDeleted": "Source supprimée.",
+  "favoriteAdded": "Source ajoutée aux favoris.",
+  "favoriteRemoved": "Source retirée des favoris.",
+  "noCustomSources": "Aucune source personnalisée.",
+  "favorites": "Favoris",
+  "mySources": "Mes sources",
+  "builtInSources": "Sources intégrées",
+  "createSource": "Créer une source",
+  "removeFavorite": "Retirer {name} des favoris",
+  "@removeFavorite": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "addFavorite": "Ajouter {name} aux favoris",
+  "@addFavorite": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "editSourceLogo": "Modifier le logo de la source {name}",
+  "@editSourceLogo": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "editLogo": "Modifier le logo",
+  "deleteSource": "Supprimer la source {name}",
+  "@deleteSource": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "favoritesUpdateError": "Impossible de modifier les favoris.",
+  "sourceDeleteError": "Impossible de supprimer la source.",
+  "duplicateSourceName": "Ce nom de source existe déjà.",
+  "logoUnavailable": "Logo indisponible. Choisissez un autre logo ou retirez-le.",
+  "chooseLogo": "Choisir un logo",
+  "changeLogo": "Changer le logo",
+  "removeLogo": "Retirer le logo",
+  "sourceCreateError": "Impossible de créer la source.",
+  "logoUpdateError": "Impossible de modifier le logo.",
+  "searchLogo": "Rechercher un logo",
+  "logoCredits": "Crédits des logos",
+  "downloadingLogo": "Téléchargement du logo…",
+  "logoDownloadError": "Impossible de télécharger le logo. Vous pouvez enregistrer la source sans logo.",
+  "onlineCatalogUnavailable": "Catalogue en ligne indisponible.",
+  "loadingOnlineCatalog": "Chargement du catalogue en ligne…",
+  "loadingLogos": "Chargement des logos…",
+  "logosLoadError": "Impossible de charger les logos. Vous pouvez enregistrer la source sans logo.",
+  "logoSearchPrompt": "Saisissez un nom de service.",
+  "logoResults": "{count, plural, =0{Aucun logo trouvé.} =1{1 logo trouvé.} other{{count} logos trouvés.}}",
+  "@logoResults": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "logoResultsCapped": "{count} résultats affichés. Précisez votre recherche.",
+  "@logoResultsCapped": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "logoResultsAnnouncement": "{status} {names}.",
+  "@logoResultsAnnouncement": {
+    "placeholders": {
+      "status": {
+        "type": "String"
+      },
+      "names": {
+        "type": "String"
+      }
+    }
+  },
+  "loadingCredits": "Chargement des crédits…",
+  "creditsUnavailable": "Crédits indisponibles.",
+  "logoCreditsNotice": "Les logos identifient les services concernés. Ils ne constituent ni une affiliation ni une approbation de tana.\n\nLogos téléchargés — Dashboard Icons\nLe catalogue et les images sont fournis par Dashboard Icons via jsDelivr. Le texte de la recherche reste sur cet appareil. Le CDN peut voir l’adresse IP et les URL demandées pour le catalogue et les logos affichés ou sélectionnés.\nCatalogue : https://github.com/homarr-labs/dashboard-icons\nLicence : https://github.com/homarr-labs/dashboard-icons/blob/main/LICENSE\nConditions : https://github.com/homarr-labs/dashboard-icons/blob/main/web/src/app/(legal)/terms/page.tsx\nConfidentialité du CDN : https://www.jsdelivr.com/terms/privacy-policy\nLes marques et les illustrations appartiennent à leurs titulaires. Des conditions propres à certains logos peuvent s’appliquer.\n\nLogos intégrés — les PNG originaux sont reproduits sans modification.\n\nDebian Open Use Logo (sans mot-symbole)\n© 1999 Software in the Public Interest, Inc.\nCC BY-SA 3.0 — https://creativecommons.org/licenses/by-sa/3.0/\nOriginal : https://www.debian.org/logos/openlogo-nd-100.png\nConditions : https://www.debian.org/logos/\nPolitique de marque : https://www.debian.org/trademark\nSHA-256 : 92aad0be9b2be94420cfb6c1daf5985338e402110353b4fa051fb429f4cde2b8\n\nJellyfin — Jellyfin Project\nCC BY-SA 4.0 — https://github.com/jellyfin/jellyfin-ux/blob/69a2b7b1237732a134dd501ff55b9404cf2d1601/LICENSE\nOriginal : https://raw.githubusercontent.com/jellyfin/jellyfin-ux/69a2b7b1237732a134dd501ff55b9404cf2d1601/logos/PNG-4x/jellyfin-icon--color-on-light.png\nPolitique de marque : https://jellyfin.org/docs/general/contributing/branding/\nSHA-256 : 44bf25852ab563f6c14652104558c15d60854508e3cbf11b1826442abbc22bbd\n\nDashboard Icons — contributeurs de Dashboard Icons\nLe catalogue local est un extrait des métadonnées, avec des libellés et alias propres à tana. Les PNG ne proviennent pas de Dashboard Icons.\nMétadonnées : https://github.com/homarr-labs/dashboard-icons/blob/a3b1928ca23eb004d33577c7473474aeb0d58bef/metadata.json\nSHA-256 : b5bacaba3d30dc03df2e6cc52136e894b2472c9ce2828bf448abb76cf72431d2\nLicence : https://github.com/homarr-labs/dashboard-icons/blob/a3b1928ca23eb004d33577c7473474aeb0d58bef/LICENSE"
+}

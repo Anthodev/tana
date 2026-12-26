@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:material_ui/material_ui.dart' show ThemeMode;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:tana/l10n/app_language.dart';
 import 'package:tana/payments/expense_source.dart';
 import 'package:tana/payments/payment.dart';
 import 'package:tana/payments/payment_store.dart';
@@ -983,6 +984,131 @@ void main() {
         path: databasePath,
       );
       expect(await store!.readThemeMode(), mode);
+    }
+  });
+
+  test('persists the add button side independently on reopen', () async {
+    expect(await store!.readAddOnLeft(), isFalse);
+
+    for (final onLeft in [true, false]) {
+      await store!.setAddOnLeft(onLeft);
+      await store!.setThemeMode(ThemeMode.light);
+      await store!.setIncludePreorders(false);
+      await store!.close();
+      store = await PaymentStore.open(
+        factory: databaseFactoryFfi,
+        path: databasePath,
+        now: () => clock,
+      );
+
+      expect(await store!.readAddOnLeft(), onLeft);
+      expect(await store!.readThemeMode(), ThemeMode.light);
+      expect(await store!.readIncludePreorders(), isFalse);
+    }
+  });
+
+  test('v9 upgrade preserves data and defaults add button right', () async {
+    await store!.setThemeMode(ThemeMode.dark);
+    await store!.setIncludePreorders(false);
+    await store!.addPayment(
+      name: 'Café',
+      amountCents: 160,
+      date: DateTime.utc(2026, 12, 4),
+    );
+    await store!.close();
+    // Restore the complete v9 schema: v10 adds the add-button singleton
+    // table and v11 adds the language singleton table.
+    await _withRawLedger(databasePath, (raw) async {
+      await raw.execute('DROP TABLE language_preferences');
+      await raw.execute('DROP TABLE add_button_preferences');
+      await raw.execute('PRAGMA user_version = 9');
+    }, readOnly: false);
+
+    Future<PaymentStore> reopen() => PaymentStore.open(
+      factory: databaseFactoryFfi,
+      path: databasePath,
+      now: () => clock,
+    );
+    store = await reopen();
+    expect(await store!.readAddOnLeft(), isFalse);
+    expect(await store!.readLanguage(), AppLanguage.system);
+    await store!.setAddOnLeft(true);
+    await store!.close();
+
+    store = await reopen();
+    expect(await store!.readAddOnLeft(), isTrue);
+    expect(await store!.readThemeMode(), ThemeMode.dark);
+    expect(await store!.readIncludePreorders(), isFalse);
+    final month = await store!.readMonth(DateTime.utc(2026, 12));
+    expect(month.expenses.single.name, 'Café');
+  });
+
+  test('v10 upgrade preserves data and defaults language to system', () async {
+    await store!.setThemeMode(ThemeMode.dark);
+    await store!.setIncludePreorders(false);
+    await store!.setAddOnLeft(true);
+    await store!.addPayment(
+      name: 'Café',
+      amountCents: 160,
+      date: DateTime.utc(2026, 12, 4),
+    );
+    await store!.close();
+    // Restore the complete v10 schema: v11 adds only this singleton table.
+    await _withRawLedger(databasePath, (raw) async {
+      await raw.execute('DROP TABLE language_preferences');
+      await raw.execute('PRAGMA user_version = 10');
+    }, readOnly: false);
+
+    Future<PaymentStore> reopen() => PaymentStore.open(
+      factory: databaseFactoryFfi,
+      path: databasePath,
+      now: () => clock,
+    );
+    store = await reopen();
+    expect(await store!.readLanguage(), AppLanguage.system);
+    expect(await store!.readThemeMode(), ThemeMode.dark);
+    expect(await store!.readIncludePreorders(), isFalse);
+    expect(await store!.readAddOnLeft(), isTrue);
+    final month = await store!.readMonth(DateTime.utc(2026, 12));
+    expect(month.expenses.single.name, 'Café');
+    expect(month.expenses.single.amountCents, 160);
+  });
+
+  test('persists each language choice independently of the theme', () async {
+    expect(await store!.readLanguage(), AppLanguage.system);
+    await store!.setIncludePreorders(false);
+    await store!.setAddOnLeft(true);
+
+    Future<PaymentStore> reopen() => PaymentStore.open(
+      factory: databaseFactoryFfi,
+      path: databasePath,
+      now: () => clock,
+    );
+
+    var theme = ThemeMode.dark;
+    for (final language in AppLanguage.values) {
+      await store!.setLanguage(language);
+      expect(await store!.readLanguage(), language);
+
+      // A theme write between two language reads must not clobber it.
+      await store!.setThemeMode(theme);
+      expect(await store!.readLanguage(), language);
+      expect(await store!.readThemeMode(), theme);
+
+      await store!.close();
+      store = await reopen();
+      expect(await store!.readLanguage(), language);
+      expect(await store!.readThemeMode(), theme);
+      expect(await store!.readIncludePreorders(), isFalse);
+      expect(await store!.readAddOnLeft(), isTrue);
+
+      // And a language write must not clobber the theme either.
+      theme = theme == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark;
+      await store!.setThemeMode(theme);
+      await store!.close();
+      store = await reopen();
+      expect(await store!.readLanguage(), language);
+      expect(await store!.readThemeMode(), theme);
     }
   });
 

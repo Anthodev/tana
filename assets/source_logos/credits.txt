@@ -1,35 +1,3 @@
-Les logos identifient les services concernés. Ils ne constituent ni une affiliation ni une approbation de tana.
-
-Logos téléchargés — Dashboard Icons
-Le catalogue et les images sont fournis par Dashboard Icons via jsDelivr. Le texte de la recherche reste sur cet appareil. Le CDN peut voir l’adresse IP et les URL demandées pour le catalogue et les logos affichés ou sélectionnés.
-Catalogue : https://github.com/homarr-labs/dashboard-icons
-Licence : https://github.com/homarr-labs/dashboard-icons/blob/main/LICENSE
-Conditions : https://github.com/homarr-labs/dashboard-icons/blob/main/web/src/app/(legal)/terms/page.tsx
-Confidentialité du CDN : https://www.jsdelivr.com/terms/privacy-policy
-Les marques et les illustrations appartiennent à leurs titulaires. Des conditions propres à certains logos peuvent s’appliquer.
-
-Logos intégrés — les PNG originaux sont reproduits sans modification.
-
-Debian Open Use Logo (sans mot-symbole)
-© 1999 Software in the Public Interest, Inc.
-CC BY-SA 3.0 — https://creativecommons.org/licenses/by-sa/3.0/
-Original : https://www.debian.org/logos/openlogo-nd-100.png
-Conditions : https://www.debian.org/logos/
-Politique de marque : https://www.debian.org/trademark
-SHA-256 : 92aad0be9b2be94420cfb6c1daf5985338e402110353b4fa051fb429f4cde2b8
-
-Jellyfin — Jellyfin Project
-CC BY-SA 4.0 — https://github.com/jellyfin/jellyfin-ux/blob/69a2b7b1237732a134dd501ff55b9404cf2d1601/LICENSE
-Original : https://raw.githubusercontent.com/jellyfin/jellyfin-ux/69a2b7b1237732a134dd501ff55b9404cf2d1601/logos/PNG-4x/jellyfin-icon--color-on-light.png
-Politique de marque : https://jellyfin.org/docs/general/contributing/branding/
-SHA-256 : 44bf25852ab563f6c14652104558c15d60854508e3cbf11b1826442abbc22bbd
-
-Dashboard Icons — contributeurs de Dashboard Icons
-Le catalogue local est un extrait des métadonnées, avec des libellés et alias propres à tana. Les PNG ne proviennent pas de Dashboard Icons.
-Métadonnées : https://github.com/homarr-labs/dashboard-icons/blob/a3b1928ca23eb004d33577c7473474aeb0d58bef/metadata.json
-SHA-256 : b5bacaba3d30dc03df2e6cc52136e894b2472c9ce2828bf448abb76cf72431d2
-Licence : https://github.com/homarr-labs/dashboard-icons/blob/a3b1928ca23eb004d33577c7473474aeb0d58bef/LICENSE
-
                                  Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/

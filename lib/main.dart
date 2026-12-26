@@ -3,6 +3,8 @@ import 'package:material_ui/material_ui.dart' hide ValueNotifier;
 import 'package:sqflite/sqflite.dart' as sqflite;
 
 import 'halo/halo.dart';
+import 'l10n/app_language.dart';
+import 'l10n/l10n.dart';
 import 'payments/add_payment_page.dart';
 import 'payments/dashboard_icons.dart';
 import 'payments/payment.dart';
@@ -49,14 +51,21 @@ class MainApp extends StatefulWidget {
 }
 
 class _MainAppState extends State<MainApp> {
+  final _language = ValueNotifier<AppLanguage>(AppLanguage.system);
   final ValueNotifier<ThemeMode> _themeMode = ValueNotifier<ThemeMode>(
     ThemeMode.system,
   );
 
   @override
   void dispose() {
+    _language.dispose();
     _themeMode.dispose();
     super.dispose();
+  }
+
+  Future<void> _commitLanguage(PaymentStore store, AppLanguage language) async {
+    await store.setLanguage(language);
+    if (mounted) _language.value = language;
   }
 
   Future<void> _commitTheme(PaymentStore store, ThemeMode mode) async {
@@ -109,6 +118,7 @@ class _MainAppState extends State<MainApp> {
               ),
             );
           },
+          onLanguageLoaded: (language) => _language.value = language,
           onThemeLoaded: (mode) => _themeMode.value = mode,
           onOpenSettings: (store, includePreorders, onCommit) =>
               Navigator.of(context).push<void>(
@@ -116,8 +126,13 @@ class _MainAppState extends State<MainApp> {
                   builder: (context) => SettingsPage(
                     includePreorders: includePreorders,
                     themeMode: _themeMode,
+                    language: _language,
+                    onLanguageCommit: (language) =>
+                        _commitLanguage(store, language),
                     onCommit: onCommit,
                     onThemeCommit: (mode) => _commitTheme(store, mode),
+                    readAddOnLeft: store.readAddOnLeft,
+                    onAddOnLeftCommit: store.setAddOnLeft,
                     onOpenSources: () => Navigator.of(context).push<void>(
                       MaterialPageRoute<void>(
                         builder: (_) => SourcesPage(
@@ -131,17 +146,23 @@ class _MainAppState extends State<MainApp> {
               ),
         ),
       ),
-      builder: (context, themeMode, child) => MaterialApp(
-        title: 'tana',
-        locale: const Locale('fr', 'FR'),
-        supportedLocales: const [Locale('fr', 'FR')],
-        localizationsDelegates: GlobalMaterialLocalizations.delegates,
-        theme: HaloTheme.light,
-        darkTheme: HaloTheme.dark,
-        themeMode: themeMode,
-        themeAnimationDuration: Duration.zero,
-        home: child,
-      ),
+      builder: (context, themeMode, child) =>
+          ValueListenableBuilder<AppLanguage>(
+            valueListenable: _language,
+            child: child,
+            builder: (context, language, home) => MaterialApp(
+              title: 'tana',
+              locale: appLocale(language),
+              localeListResolutionCallback: resolveAppLocale,
+              supportedLocales: supportedAppLocales,
+              localizationsDelegates: appLocalizationsDelegates,
+              theme: HaloTheme.light,
+              darkTheme: HaloTheme.dark,
+              themeMode: themeMode,
+              themeAnimationDuration: Duration.zero,
+              home: home,
+            ),
+          ),
     );
   }
 }

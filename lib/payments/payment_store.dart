@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:material_ui/material_ui.dart' show ThemeMode;
 import 'package:sqflite/sqflite.dart';
 
+import '../l10n/app_language.dart';
 import 'dashboard_icons.dart';
 import 'expense_source.dart';
 import 'payment.dart';
@@ -19,9 +20,11 @@ class PaymentStore {
   static const String _occurrencesTable = 'recurring_occurrences';
   static const String _preferencesTable = 'ledger_preferences';
   static const String _appearanceTable = 'appearance_preferences';
+  static const String _addButtonTable = 'add_button_preferences';
+  static const String _languageTable = 'language_preferences';
   static const String _sourcesTable = 'expense_sources';
   static const String _sourceLogosTable = 'selected_source_logos';
-  static const int _schemaVersion = 9;
+  static const int _schemaVersion = 11;
   static const String _civilDatePattern =
       '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]';
   static const int _postingSeriesBatchSize = 128;
@@ -58,11 +61,13 @@ CREATE TABLE payments(
           await _createRecurringCharges(database);
           await _createLedgerPreferences(database);
           await _createAppearancePreferences(database);
+          await _createAddButtonPreferences(database);
           await _createExpenseSources(database);
           await _addSourceLogo(database);
           await _createSelectedSourceLogos(database);
           await _addSourceFavorite(database);
           await _createRecurringHistory(database);
+          await _createLanguagePreferences(database);
         },
         onUpgrade: (database, oldVersion, newVersion) async {
           if (oldVersion < 2) await _createRecurringCharges(database);
@@ -79,6 +84,8 @@ CREATE TABLE payments(
           if (oldVersion < 7) await _createSelectedSourceLogos(database);
           if (oldVersion < 8) await _addSourceFavorite(database);
           if (oldVersion < 9) await _createRecurringHistory(database);
+          if (oldVersion < 10) await _createAddButtonPreferences(database);
+          if (oldVersion < 11) await _createLanguagePreferences(database);
         },
       ),
     );
@@ -151,6 +158,25 @@ CREATE TABLE ledger_preferences(
 CREATE TABLE appearance_preferences(
   id INTEGER PRIMARY KEY CHECK(id = 1),
   theme_mode TEXT NOT NULL CHECK(theme_mode IN ('system', 'light', 'dark'))
+)
+''');
+  }
+
+  static Future<void> _createLanguagePreferences(Database database) async {
+    await database.execute('''
+CREATE TABLE language_preferences(
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  language TEXT NOT NULL CHECK(language IN ('system', 'fr', 'en'))
+)
+''');
+  }
+
+  // Theme writes replace their entire row. Keep this preference independent.
+  static Future<void> _createAddButtonPreferences(Database database) async {
+    await database.execute('''
+CREATE TABLE add_button_preferences(
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  on_left INTEGER NOT NULL CHECK(on_left IN (0, 1))
 )
 ''');
   }
@@ -625,6 +651,39 @@ END
     await _database.insert(_appearanceTable, <String, Object?>{
       'id': 1,
       'theme_mode': mode.name,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<bool> readAddOnLeft() async {
+    final rows = await _database.query(
+      _addButtonTable,
+      columns: const <String>['on_left'],
+    );
+    return rows.isNotEmpty && rows.single['on_left'] == 1;
+  }
+
+  Future<void> setAddOnLeft(bool onLeft) async {
+    await _database.insert(_addButtonTable, <String, Object?>{
+      'id': 1,
+      'on_left': onLeft ? 1 : 0,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<AppLanguage> readLanguage() async {
+    final rows = await _database.query(
+      _languageTable,
+      columns: const <String>['language'],
+      where: 'id = ?',
+      whereArgs: <Object?>[1],
+    );
+    if (rows.isEmpty) return AppLanguage.system;
+    return AppLanguage.values.byName(rows.single['language'] as String);
+  }
+
+  Future<void> setLanguage(AppLanguage language) async {
+    await _database.insert(_languageTable, <String, Object?>{
+      'id': 1,
+      'language': language.name,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 

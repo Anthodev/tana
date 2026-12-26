@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../halo/halo.dart';
+import '../l10n/l10n.dart';
+import 'expense_icon.dart';
 import 'expense_source.dart';
 import 'payment_page_parts.dart';
 import 'payment_store.dart';
@@ -37,6 +39,7 @@ class _SourceChoicesState extends State<SourceChoices> {
     return FutureBuilder<List<ExpenseSource>>(
       future: _sources,
       builder: (context, snapshot) {
+        final strings = context.l10n;
         final loading = snapshot.connectionState != ConnectionState.done;
         final sources = loading || snapshot.hasError
             ? const <ExpenseSource>[]
@@ -44,9 +47,13 @@ class _SourceChoicesState extends State<SourceChoices> {
         final choices = [
           if (widget.onManual case final onManual?)
             PaymentChoice(
-              label: 'Autre',
-              semanticsLabel: 'Autre : saisir un nom manuellement',
-              icon: Icons.add,
+              label: strings.other,
+              semanticsLabel: strings.otherSourceLabel,
+              layout: PaymentChoiceLayout.card,
+              image: const SizedBox.square(
+                dimension: SourceLogoImage.size,
+                child: Center(child: ExpenseGlyph(kind: ExpenseGlyphKind.edit)),
+              ),
               labelMaxLines: 2,
               onPressed: onManual,
             ),
@@ -75,9 +82,9 @@ class _SourceChoicesState extends State<SourceChoices> {
               ),
             ],
             if (loading)
-              const Padding(
-                padding: EdgeInsets.only(top: 10),
-                child: Text('Chargement des sources…'),
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Text(strings.loadingSources),
               ),
             if (!loading && snapshot.hasError)
               Padding(
@@ -87,12 +94,12 @@ class _SourceChoicesState extends State<SourceChoices> {
                     Semantics(
                       liveRegion: true,
                       child: Text(
-                        'Impossible de charger les sources.',
+                        strings.sourcesLoadError,
                         style: TextStyle(color: HaloColors.of(context).error),
                       ),
                     ),
                     HaloTextButton(
-                      label: 'Réessayer',
+                      label: strings.retry,
                       onPressed: () => setState(() {
                         _sources = widget.store.listSources();
                       }),
@@ -110,12 +117,10 @@ class _SourceChoicesState extends State<SourceChoices> {
     final choice = PaymentChoice(
       label: source.name,
       semanticsLabel: source.isFavorite
-          ? '${source.name}, source favorite'
+          ? context.l10n.favoriteSourceLabel(source.name)
           : null,
-      icon: source.isBuiltIn ? _builtInIcon(source.id) : null,
-      image: source.isBuiltIn
-          ? null
-          : SourceLogoImage.resolve(store: widget.store, id: source.logoId),
+      layout: PaymentChoiceLayout.card,
+      image: SourceTile.forSource(store: widget.store, source: source),
       labelMaxLines: 2,
       onPressed: () => widget.onSelected(source),
     );
@@ -126,14 +131,14 @@ class _SourceChoicesState extends State<SourceChoices> {
       children: [
         choice,
         Positioned(
-          top: 8,
-          right: 8,
+          top: 6,
+          right: 6,
           child: IgnorePointer(
             child: ExcludeSemantics(
               child: Icon(
                 Icons.star,
-                size: 14,
-                color: HaloColors.of(context).dateInk,
+                size: 16,
+                color: HaloColors.of(context).accent,
               ),
             ),
           ),
@@ -142,22 +147,12 @@ class _SourceChoicesState extends State<SourceChoices> {
     );
   }
 
-  IconData? _builtInIcon(int id) {
-    for (final source in BuiltInExpenseSource.values) {
-      if (source.id != id) continue;
-      return switch (source) {
-        BuiltInExpenseSource.netflix => Icons.movie_outlined,
-        BuiltInExpenseSource.spotify => Icons.graphic_eq,
-        BuiltInExpenseSource.youtubePremium => Icons.smart_display_outlined,
-      };
-    }
-    return null;
-  }
-
   double _cardHeight(BuildContext context) {
-    final style =
-        Theme.of(context).textTheme.labelLarge ??
-        const TextStyle(fontSize: 14, height: 1.43);
+    const style = TextStyle(
+      fontSize: 14,
+      fontWeight: FontWeight.w600,
+      height: 1.3,
+    );
     final painter = TextPainter(
       text: TextSpan(text: 'A\nA', style: style),
       textDirection: TextDirection.ltr,

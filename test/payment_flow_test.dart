@@ -11,7 +11,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:tana/main.dart';
 import 'package:tana/halo/halo.dart';
+import 'package:tana/l10n/app_language.dart';
 import 'package:tana/payments/dashboard_icons.dart';
+import 'package:tana/payments/expense_icon.dart';
 import 'package:tana/payments/expense_source.dart';
 import 'package:tana/payments/payment_format.dart';
 import 'package:tana/payments/payment_page_parts.dart';
@@ -19,10 +21,36 @@ import 'package:tana/payments/payment_store.dart';
 import 'package:tana/payments/recurrence.dart';
 import 'package:tana/payments/source_logo_catalog.dart';
 
+part 'localized_entries.dart';
+part 'localized_services.dart';
+part 'localized_layout.dart';
+
 const _deleteLabel = 'Supprimer';
 const _deleteTitle = 'Supprimer ce paiement ?';
 const _releaseDateLabel = 'Date de sortie';
 const _includePreordersLabel = 'Inclure les précommandes dans le total';
+
+Finder get _addButton => find.bySemanticsLabel('Ajouter une dépense');
+
+Finder get _settingsButton => find.bySemanticsLabel('Réglages');
+
+bool _settingsFocused(WidgetTester tester, [String label = 'Réglages']) =>
+    tester
+        .widget<TextButton>(
+          find.descendant(
+            of: find.bySemanticsLabel(label),
+            matching: find.byType(TextButton),
+          ),
+        )
+        .focusNode!
+        .hasPrimaryFocus;
+
+Finder get _netflixIcon => find.descendant(
+  of: find.widgetWithText(PaymentChoice, 'Netflix'),
+  matching: find.byWidgetPredicate(
+    (widget) => widget is ExpenseGlyph && widget.kind == ExpenseGlyphKind.video,
+  ),
+);
 
 Finder _deleteDialogAction(String label) => find.descendant(
   of: find.byType(AlertDialog),
@@ -70,9 +98,30 @@ Future<void> _expectRenderedLogo(
     if (rawImages.length == count &&
         rawImages.every((image) => image.image != null)) {
       for (final image in rawImages) {
-        expect(image.width, 26);
-        expect(image.height, 26);
+        expect(image.width, 30);
+        expect(image.height, 30);
         expect(image.fit, BoxFit.contain);
+        final tile = find.ancestor(
+          of: find.byWidget(image),
+          matching: find.byType(SourceLogoImage),
+        );
+        expect(tester.getSize(tile), const Size.square(40));
+        final decoration =
+            tester
+                    .widget<DecoratedBox>(
+                      find.descendant(
+                        of: tile,
+                        matching: find.byType(DecoratedBox),
+                      ),
+                    )
+                    .decoration
+                as BoxDecoration;
+        final dark =
+            Theme.of(tester.element(tile)).brightness == Brightness.dark;
+        expect(
+          decoration.color,
+          dark || asset == _debianAsset ? Colors.white : null,
+        );
       }
       return;
     }
@@ -90,6 +139,153 @@ void main() {
     await initializePaymentDateFormatting();
   });
 
+  _localizedEntriesTests();
+  _localizedServicesTests();
+  _localizedLayoutTests();
+
+  for (final (locales, expected, section) in const [
+    (
+      [Locale('de', 'DE'), Locale('en', 'US'), Locale('fr', 'FR')],
+      Locale('en', 'GB'),
+      'Expenses',
+    ),
+    ([Locale('fr', 'CA'), Locale('en', 'GB')], Locale('fr', 'FR'), 'Dépenses'),
+    ([Locale('de', 'DE')], Locale('fr', 'FR'), 'Dépenses'),
+  ]) {
+    _flowTest(
+      'resolves Android preferences $locales to $expected',
+      (app) async {
+        expect(
+          Localizations.localeOf(app.tester.element(find.text(section))),
+          expected,
+        );
+        expect(
+          await app.tester.runAsync(app.store.readLanguage),
+          AppLanguage.system,
+        );
+      },
+      locales: locales,
+      expectedSection: section,
+    );
+  }
+
+  _flowTest(
+    'keeps forced languages across launches and resumes live system changes',
+    (app) async {
+      final tester = app.tester;
+      await app.tap('Réglages');
+      expect(find.bySemanticsLabel('Thème'), findsOneWidget);
+      expect(find.bySemanticsLabel('Langue'), findsOneWidget);
+      expect(_checkedState(tester, 'Système'), CheckedState.isTrue);
+      _expectLanguage(tester, AppLanguage.system);
+
+      await _selectLanguage(app, AppLanguage.en);
+      expect(find.text('Preferences'), findsOneWidget);
+      expect(find.bySemanticsLabel('Language'), findsOneWidget);
+      await app.tap('Back');
+      expect(find.text('December 2026'), findsOneWidget);
+      expect(_settingsFocused(tester, 'Settings'), isTrue);
+      await app.relaunch(expectedSection: 'Expenses');
+      await app.tap('Settings');
+      _expectLanguage(tester, AppLanguage.en);
+
+      await _selectLanguage(app, AppLanguage.fr);
+      expect(find.text('Préférences'), findsOneWidget);
+      tester.platformDispatcher.localesTestValue = const [Locale('en', 'US')];
+      await tester.pumpAndSettle();
+      expect(find.text('Préférences'), findsOneWidget);
+      await app.relaunch();
+      await app.tap('Réglages');
+      _expectLanguage(tester, AppLanguage.fr);
+
+      await _selectLanguage(app, AppLanguage.system);
+      expect(find.text('Preferences'), findsOneWidget);
+      tester.platformDispatcher.localesTestValue = const [Locale('fr', 'CA')];
+      await tester.pumpAndSettle();
+      expect(find.text('Préférences'), findsOneWidget);
+      _expectLanguage(tester, AppLanguage.system);
+      await app.tap('Retour');
+      expect(_settingsFocused(tester), isTrue);
+      expect(find.text('Décembre 2026'), findsOneWidget);
+    },
+  );
+
+  _flowTest(
+    'persists an explicit choice matching the current device language',
+    (app) async {
+      await app.tap('Réglages');
+      await _selectLanguage(app, AppLanguage.fr);
+      app.tester.platformDispatcher.localesTestValue = const [Locale('en')];
+      await app.relaunch();
+      await app.tap('Réglages');
+      _expectLanguage(app.tester, AppLanguage.fr);
+    },
+  );
+
+  _flowTest(
+    'language stays committed during a blocked write, failure and retry',
+    (app) async {
+      final tester = app.tester;
+      const message = 'Could not save this preference.';
+      await app.tap('Réglages');
+      await _selectLanguage(app, AppLanguage.en);
+      final english = find.text('English');
+      bool focused() => Focus.of(tester.element(english)).hasPrimaryFocus;
+      for (var tab = 0; tab < 10 && !focused(); tab++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+      }
+      expect(focused(), isTrue);
+      await app.execute('''
+      CREATE TRIGGER reject_test_language BEFORE INSERT ON language_preferences
+      BEGIN SELECT RAISE(ABORT, 'test rejection'); END
+    ''');
+      await app.whileWritesBlocked(() async {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pump();
+        expect(_languageChoice(AppLanguage.system).hitTestable(), findsNothing);
+        expect(await tester.binding.handlePopRoute(), isTrue);
+        await tester.pumpAndSettle();
+        expect(find.text('Preferences'), findsOneWidget);
+        _expectLanguage(tester, AppLanguage.en);
+        expect(find.text(message), findsNothing);
+      });
+      final error = find.text(message);
+      await app.waitFor(error);
+      await tester.pumpAndSettle();
+      expect(tester.getSemantics(error).flagsCollection.isLiveRegion, isTrue);
+      expect(
+        tester.getTopLeft(error).dy,
+        greaterThan(tester.getBottomLeft(english).dy),
+      );
+      expect(focused(), isTrue);
+      _expectLanguage(tester, AppLanguage.en);
+      expect(await tester.runAsync(app.store.readLanguage), AppLanguage.en);
+
+      await app.whileWritesBlocked(() async {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pump();
+        expect(error, findsNothing);
+        expect(focused(), isTrue);
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+        expect(_languageGroupFocused(tester), isFalse);
+      });
+      await app.waitFor(error);
+      await tester.pumpAndSettle();
+      expect(_languageGroupFocused(tester), isFalse);
+      await app.execute('DROP TRIGGER reject_test_language');
+      await _selectLanguage(app, AppLanguage.fr);
+      expect(error, findsNothing);
+      expect(find.text('Préférences'), findsOneWidget);
+      await app.relaunch();
+      await app.tap('Réglages');
+      _expectLanguage(tester, AppLanguage.fr);
+    },
+  );
+
   _flowTest('records a payment, preserves draft on Back, and reopens detail', (
     app,
   ) async {
@@ -101,6 +297,24 @@ void main() {
     await app.tap('Ajouter une dépense');
     expect(find.text('Étape 01 · Type'), findsOneWidget);
     expect(find.text('Abonnement'), findsOneWidget);
+    final subscription = find.widgetWithText(PaymentChoice, 'Abonnement');
+    final payment = find.widgetWithText(PaymentChoice, 'Paiement');
+    expect(tester.getSize(subscription).height, greaterThanOrEqualTo(78));
+    expect(
+      tester.getRect(subscription).bottom,
+      lessThan(tester.getRect(payment).top),
+    );
+    for (final (row, kind) in [
+      (subscription, ExpenseGlyphKind.subscription),
+      (payment, ExpenseGlyphKind.payment),
+    ]) {
+      final glyph = find.descendant(
+        of: row,
+        matching: find.byType(ExpenseGlyph),
+      );
+      expect(tester.widget<ExpenseGlyph>(glyph).kind, kind);
+      expect(tester.getSize(glyph), const Size.square(24));
+    }
     final title = tester.element(find.text('Type de dépense'));
     expect(Focus.of(title).hasPrimaryFocus, isTrue);
     await app.tap('Paiement');
@@ -231,13 +445,13 @@ void main() {
     await app.tap('Précommande');
     await app.enter('   ');
     await app.submitField();
-    expect(find.text(kInvalidPaymentNameMessage), findsOneWidget);
+    expect(find.text('Indiquez un nom.'), findsOneWidget);
     await app.enter('Figurine');
     await app.tap('Suivant');
     expect(app.input.controller.text, '17');
     await app.enter('0');
     await app.submitField();
-    expect(find.text(kInvalidPaymentAmountMessage), findsOneWidget);
+    expect(find.text('Indiquez un montant supérieur à zéro.'), findsOneWidget);
     await app.enter('17');
     await app.tap('Suivant');
     expect(find.text('Tous les mois'), findsNothing);
@@ -268,12 +482,22 @@ void main() {
     expect(tester.widget<HaloPrimaryButton>(next).onPressed, isNull);
     final disabledFace = nextFace();
     expect(disabledFace.gradient, isNull);
-    expect(disabledFace.color, isNotNull);
+    final accent = HaloColors.of(tester.element(next)).accent;
+    double opacity() => tester
+        .widget<Opacity>(
+          find.descendant(of: next, matching: find.byType(Opacity)),
+        )
+        .opacity;
+    expect(disabledFace.color, accent);
+    expect(opacity(), 0.46);
     expect(disabledFace.boxShadow, isEmpty);
     await app.tap('Choisir une date');
     await app.chooseDate(day: '30');
-    expect(nextFace().gradient, isNotNull);
-    expect(nextFace().boxShadow, isNotEmpty);
+    expect(tester.widget<HaloPrimaryButton>(next).onPressed, isNotNull);
+    expect(nextFace().color, accent);
+    expect(opacity(), 1);
+    expect(nextFace().gradient, isNull);
+    expect(nextFace().boxShadow, isEmpty);
     await app.tap('Suivant');
     expect(find.text('Étape 06 · Récapitulatif'), findsOneWidget);
     await app.tap('Retour');
@@ -502,10 +726,7 @@ void main() {
       expect(toggleState(), committed);
       await app.tap('Retour');
       expectDecember(included: include);
-      expect(
-        Focus.of(tester.element(find.text('Réglages'))).hasPrimaryFocus,
-        isTrue,
-      );
+      expect(_settingsFocused(tester), isTrue);
     }
     await app.relaunch();
     expectDecember(included: false);
@@ -513,10 +734,7 @@ void main() {
     expect(toggleState(), Tristate.isFalse);
     await app.systemBack();
     expectDecember(included: false);
-    expect(
-      Focus.of(tester.element(find.text('Réglages'))).hasPrimaryFocus,
-      isTrue,
-    );
+    expect(_settingsFocused(tester), isTrue);
   }, seed: _seedDecemberPreorders);
 
   _flowTest('keyboard activation of Retour focuses the previous input', (
@@ -741,15 +959,15 @@ void main() {
     const save = 'Enregistrer les modifications';
     await app.tap(save);
     expect(find.text(editTitle), findsOneWidget);
-    expect(find.text(kInvalidPaymentNameMessage), findsOneWidget);
-    expect(find.text(kInvalidPaymentAmountMessage), findsOneWidget);
+    expect(find.text('Indiquez un nom.'), findsOneWidget);
+    expect(find.text('Indiquez un montant supérieur à zéro.'), findsOneWidget);
     await tester.enterText(app.editName, 'Brouillon');
     await tester.pumpAndSettle();
-    expect(find.text(kInvalidPaymentNameMessage), findsNothing);
-    expect(find.text(kInvalidPaymentAmountMessage), findsOneWidget);
+    expect(find.text('Indiquez un nom.'), findsNothing);
+    expect(find.text('Indiquez un montant supérieur à zéro.'), findsOneWidget);
     await tester.enterText(app.editAmount, '80');
     await tester.pumpAndSettle();
-    expect(find.text(kInvalidPaymentAmountMessage), findsNothing);
+    expect(find.text('Indiquez un montant supérieur à zéro.'), findsNothing);
     await app.tap('Retour');
     app.expectDetail('Café', '12,50\u00a0€', '12 décembre 2026');
     expect(Focus.of(tester.element(find.text('Café'))).hasPrimaryFocus, isTrue);
@@ -787,6 +1005,8 @@ void main() {
     );
     await app.systemBack();
     expect(status, findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+    expect(status, findsNothing);
     await app.tap('Retour');
     await app.waitFor(find.text('23,25\u00a0€'));
     await app.relaunch();
@@ -1049,12 +1269,12 @@ void main() {
       expect(launcherFocused(chooseSource), isTrue);
 
       await app.tap('Suivant');
-      expect(find.text(kInvalidPaymentNameMessage), findsOneWidget);
+      expect(find.text('Indiquez un nom.'), findsOneWidget);
       await app.tap(chooseSource);
       await app.waitFor(find.text('Fnac'));
       await app.tap('Fnac');
       expect(app.input.controller.text, 'Fnac');
-      expect(find.text(kInvalidPaymentNameMessage), findsNothing);
+      expect(find.text('Indiquez un nom.'), findsNothing);
       expect(launcherFocused('Source : Fnac'), isTrue);
 
       await app.tap('Source : Fnac');
@@ -1330,6 +1550,22 @@ void main() {
     await app.waitFor(find.text('Fnac'));
     expectLive('Source créée.');
     expect(launcherFocused(createSource), isTrue);
+    tester.view.padding = const FakeViewPadding(bottom: 24);
+    await tester.pump();
+    final status = find.text('Source créée.');
+    expect(status.hitTestable(), findsNothing);
+    expect(
+      tester.getRect(status).bottom,
+      tester.view.physicalSize.height - 24 - 18 - 12,
+    );
+    final row = tester.getTopLeft(find.text('Fnac'));
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text('Source créée.'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 900));
+    expect(find.text('Source créée.'), findsNothing);
+    expect(tester.getTopLeft(find.text('Fnac')), row);
+    tester.view.resetPadding();
+    await tester.pump();
 
     await app.tap(createSource);
     await app.enter('fNaC');
@@ -1466,6 +1702,8 @@ void main() {
     expectLive('Source supprimée.');
 
     await app.tap('Retour');
+    await tester.pump(const Duration(seconds: 3));
+    expect(tester.takeException(), isNull);
     expect(sourcesFocused(), isTrue);
     await app.tap('Retour');
     await app.waitFor(find.text('Décembre 2026'));
@@ -1959,7 +2197,7 @@ void main() {
       await app.waitFor(find.text('Mon serveur'));
       await _expectRenderedLogo(tester, _debianAsset);
       expect(find.text('Netflix'), findsOneWidget);
-      expect(find.byIcon(Icons.movie_outlined), findsOneWidget);
+      expect(_netflixIcon, findsOneWidget);
       await app.tap('Retour');
       await app.tap('Retour');
       await app.waitFor(find.text('Décembre 2026'));
@@ -1987,7 +2225,8 @@ void main() {
       await app.tap('Serveur perso');
       expect(find.text('Source'), findsOneWidget);
       expect(find.text('Mon serveur'), findsOneWidget);
-      expect(find.byType(SourceLogoImage), findsNothing);
+      await app.waitFor(find.byType(SourceLogoImage));
+      await _expectRenderedLogo(tester, _debianAsset);
       await app.systemBack();
     },
     wrap: (child) => _withLogoAssets(child),
@@ -2112,6 +2351,8 @@ void main() {
       await app.tap('Enregistrer');
       await app.waitFor(find.text('Cette source n’est plus disponible.'));
       await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 3));
+      expect(find.text('Cette source n’est plus disponible.'), findsOneWidget);
       expect(find.byType(AlertDialog), findsNothing);
       await app.waitFor(find.text('Aucune source personnalisée.'));
       expect(find.text(editLogo), findsNothing);
@@ -2217,13 +2458,24 @@ void main() {
   }, wrap: (child) => _withLogoAssets(child));
 
   _flowTest(
-    'shows a source with an unknown logo as text only',
+    'preserves a source with an unknown logo and offers removal in the editor',
     (app) async {
       await app.tap('Réglages');
       await app.tap('Sources');
       await app.waitFor(find.text('Ancien logo'));
       expect(find.byType(SourceLogoImage), findsNothing);
       expect(find.text('Modifier le logo'), findsOneWidget);
+      await app.tap('Modifier le logo');
+      expect(
+        find.text('Logo indisponible. Choisissez un autre logo ou retirez-le.'),
+        findsOneWidget,
+      );
+      await app.tap('Retirer le logo');
+      expect(
+        find.text('Logo indisponible. Choisissez un autre logo ou retirez-le.'),
+        findsNothing,
+      );
+      await app.tap('Annuler');
 
       await app.tap('Retour');
       await app.tap('Retour');
@@ -2240,6 +2492,74 @@ void main() {
       await store.createSource('Ancien logo', logoId: 'legacy-mark');
     },
   );
+
+  for (final missing in [true, false]) {
+    const logoId = 'dashboard-icons:sonarr';
+    final corrupt = Uint8List.fromList([1, 2, 3]);
+    final transport = _FakeDashboardIcons();
+    _flowTest(
+      'warns in the source editor when stored logo bytes are ${missing ? 'missing' : 'corrupt'}',
+      (app) async {
+        final tester = app.tester;
+        if (missing) {
+          await app.execute(
+            "DELETE FROM selected_source_logos WHERE id = '$logoId'",
+          );
+        }
+        await app.tap('Réglages');
+        await app.tap('Sources');
+        await app.waitFor(find.text('Mon serveur'));
+        final warning = find.text(
+          'Logo indisponible. Choisissez un autre logo ou retirez-le.',
+        );
+        expect(warning, findsNothing);
+        await app.tap('Modifier le logo');
+        await app.waitFor(warning);
+        expect(
+          tester.getSemantics(warning).flagsCollection.isLiveRegion,
+          isTrue,
+        );
+        expect(_dialogText('Mon serveur'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.byType(ExpenseGlyph),
+          ),
+          findsOneWidget,
+        );
+        expect(transport.requests, isEmpty);
+        if (missing) {
+          await app.tap('Retirer le logo');
+        } else {
+          await app.tap('Changer le logo');
+          await app.waitFor(find.text('Rechercher un logo'));
+          await app.enter('immich');
+          await app.waitFor(find.text('Immich'));
+          await _pumpOnlineLogo(tester);
+          await app.tap('Immich');
+          await _expectRenderedMemoryLogo(tester, transport.imageBytes);
+        }
+        expect(warning, findsNothing);
+        await app.tap('Annuler');
+        final sources = (await tester.runAsync(
+          () => _customSources(app.store),
+        ))!;
+        expect(sources.single.logoId, logoId);
+        expect(
+          await tester.runAsync(() => app.store.loadSourceLogo(logoId)),
+          missing ? isNull : orderedEquals(corrupt),
+        );
+      },
+      seed: (store) async {
+        await store.createSource(
+          'Mon serveur',
+          logoId: logoId,
+          logoBytes: corrupt,
+        );
+      },
+      dashboardIconsClient: transport.client,
+    );
+  }
 
   final onlineTransport = _FakeDashboardIcons();
   _flowTest(
@@ -2272,7 +2592,8 @@ void main() {
         matching: find.byType(OutlinedButton),
       );
       final restingHeight = tester.getSize(sonarrRow).height;
-      expect(restingHeight, greaterThanOrEqualTo(92));
+      // Shelf logo results are line rows, not the former vertical cards.
+      expect(restingHeight, 64);
 
       await _pumpOnlineLogo(tester);
       expect(transport.requests, [_indexUri, _logoUri('sonarr')]);
@@ -2341,7 +2662,7 @@ void main() {
       await app.tap('Abonnement');
       await app.waitFor(find.text('Mon serveur'));
       await _expectRenderedMemoryLogo(tester, imageBytes);
-      expect(find.byIcon(Icons.movie_outlined), findsOneWidget);
+      expect(_netflixIcon, findsOneWidget);
       await app.tap('Retour');
       await app.tap('Retour');
       await app.waitFor(find.text('Décembre 2026'));
@@ -2948,7 +3269,7 @@ void main() {
       expect(find.text('Changer le montant'), findsOneWidget);
       expect(find.text('Arrêter la récurrence'), findsOneWidget);
       expect(
-        find.widgetWithText(HaloPrimaryButton, 'Corriger ce montant'),
+        find.widgetWithText(TextButton, 'Corriger ce montant'),
         findsOneWidget,
       );
       expect(
@@ -2987,6 +3308,8 @@ void main() {
         tester.getSemantics(corrected).flagsCollection.isLiveRegion,
         isTrue,
       );
+      await tester.pump(const Duration(seconds: 3));
+      expect(corrected, findsNothing);
       expect(
         Focus.of(tester.element(find.text('Salle de sport'))).hasPrimaryFocus,
         isTrue,
@@ -2998,7 +3321,7 @@ void main() {
       expect(find.text('9,00\u00a0€'), findsNWidgets(2));
       expect(find.text('Salle de sport'), findsOneWidget);
       expect(
-        Focus.of(tester.element(find.text('Janvier 2026'))).hasPrimaryFocus,
+        Focus.of(tester.element(find.text('Salle de sport'))).hasPrimaryFocus,
         isTrue,
       );
 
@@ -3399,8 +3722,7 @@ void main() {
       await tester.pumpAndSettle();
       app.expectFold('0,00\u00a0€');
       expect(
-        Theme.of(tester.element(find.text('Total du mois en cours')))
-            .brightness,
+        Theme.of(tester.element(find.text('Total du mois'))).brightness,
         brightness,
       );
 
@@ -3474,7 +3796,7 @@ void main() {
     }, brightness: brightness);
   }
 
-  _flowTest('applies, follows, and remembers the Halo theme across routes', (
+  _flowTest('applies, follows, and remembers the Shelf theme across routes', (
     app,
   ) async {
     final tester = app.tester;
@@ -3496,10 +3818,7 @@ void main() {
       await app.tap('Retour');
       expect(find.text('Décembre 2026'), findsOneWidget);
       expect(_visiblePaper(tester), paper);
-      expect(
-        Focus.of(tester.element(find.text('Réglages'))).hasPrimaryFocus,
-        isTrue,
-      );
+      expect(_settingsFocused(tester), isTrue);
 
       await app.tap('Ajouter une dépense');
       expect(find.text('Type de dépense'), findsOneWidget);
@@ -3580,7 +3899,8 @@ void main() {
     setBrightness(Brightness.light);
     await expectPaper(HaloColors.light.paper);
 
-    await app.tap('Système');
+    await tester.tap(_themeChoice(ThemeMode.system));
+    await tester.pumpAndSettle();
     expect(_checkedState(tester, 'Système'), CheckedState.isTrue);
     expect(_visiblePaper(tester), HaloColors.light.paper);
     await _waitForThemeCommit(app, ThemeMode.system);
@@ -3693,6 +4013,12 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.pump();
     expect(
+      Focus.of(tester.element(find.text('Droite'))).hasPrimaryFocus,
+      isTrue,
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    expect(
       Focus.of(tester.element(find.text(_includePreordersLabel)))
           .hasPrimaryFocus,
       isTrue,
@@ -3724,8 +4050,45 @@ Finder _themeChoice(ThemeMode mode) => find.byWidgetPredicate(
   (widget) => widget is RawRadio<ThemeMode> && widget.value == mode,
 );
 
-CheckedState _checkedState(WidgetTester tester, String label) =>
-    tester.getSemantics(find.bySemanticsLabel(label)).flagsCollection.isChecked;
+CheckedState _checkedState(WidgetTester tester, String label) => tester
+    .getSemantics(
+      find.descendant(
+        of: find.byType(RawRadio<ThemeMode>),
+        matching: find.text(label),
+      ),
+    )
+    .flagsCollection
+    .isChecked;
+
+Finder _languageChoice(AppLanguage language) => find.byWidgetPredicate(
+  (widget) => widget is RawRadio<AppLanguage> && widget.value == language,
+);
+
+bool _languageGroupFocused(WidgetTester tester) => tester
+    .widgetList<RawRadio<AppLanguage>>(find.byType(RawRadio<AppLanguage>))
+    .any((radio) => radio.focusNode.hasPrimaryFocus);
+
+void _expectLanguage(WidgetTester tester, AppLanguage language) {
+  final label = find.descendant(
+    of: _languageChoice(language),
+    matching: find.byType(Text),
+  );
+  expect(
+    tester.getSemantics(label).flagsCollection.isChecked,
+    CheckedState.isTrue,
+  );
+}
+
+Future<void> _selectLanguage(_Flow app, AppLanguage language) async {
+  final radio = _languageChoice(language);
+  await app.tester.ensureVisible(radio);
+  await app.tester.tap(radio);
+  await app.tester.pump();
+  await app.waitFor(radio.hitTestable());
+  await app.tester.pumpAndSettle();
+  _expectLanguage(app.tester, language);
+  expect(await app.tester.runAsync(app.store.readLanguage), language);
+}
 
 Color _visiblePaper(WidgetTester tester) {
   final scaffolds = tester.widgetList<Scaffold>(find.byType(Scaffold));
@@ -4024,6 +4387,8 @@ void _flowTest(
   String description,
   Future<void> Function(_Flow app) body, {
   Brightness brightness = Brightness.light,
+  List<Locale> locales = const [Locale('fr', 'FR')],
+  String expectedSection = 'Dépenses',
   DateTime Function()? initialNow,
   Future<void> Function(PaymentStore)? seed,
   Widget Function(Widget child)? wrap,
@@ -4033,6 +4398,8 @@ void _flowTest(
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(390, 844);
     tester.platformDispatcher.platformBrightnessTestValue = brightness;
+    tester.platformDispatcher.localesTestValue = locales;
+    addTearDown(tester.platformDispatcher.clearLocalesTestValue);
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetViewInsets);
@@ -4062,7 +4429,7 @@ void _flowTest(
     }))!;
     try {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await app.launch();
+      await app.launch(expectedSection: expectedSection);
       await body(app);
     } finally {
       // Cancel MainApp's pending month-boundary timer before tearing down the DB.
@@ -4104,18 +4471,18 @@ class _Flow {
     matching: _entry,
   );
 
-  Future<void> launch() async {
+  Future<void> launch({String expectedSection = 'Dépenses'}) async {
     final root = MainApp(
       openStore: () async => store,
       now: () => now,
       dashboardIconsClient: dashboardIconsClient,
     );
     await tester.pumpWidget(wrap?.call(root) ?? root);
-    await waitFor(find.text('Dépenses'));
+    await waitFor(find.text(expectedSection));
     await tester.pumpAndSettle();
   }
 
-  Future<void> relaunch() async {
+  Future<void> relaunch({String expectedSection = 'Dépenses'}) async {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
     store = (await tester.runAsync(
@@ -4125,7 +4492,7 @@ class _Flow {
         now: () => now,
       ),
     ))!;
-    await launch();
+    await launch(expectedSection: expectedSection);
   }
 
   Future<void> waitFor(Finder finder) async {
@@ -4158,7 +4525,12 @@ class _Flow {
   }
 
   Future<void> press(String label) async {
-    final finder = find.text(label);
+    final finder = switch (label) {
+      'Ajouter une dépense' => _addButton,
+      'Réglages' => _settingsButton,
+      'Settings' || 'Add an expense' => find.bySemanticsLabel(label),
+      _ => find.text(label),
+    };
     await tester.ensureVisible(finder);
     await tester.tap(finder);
   }
@@ -4249,9 +4621,13 @@ class _Flow {
       final action = _deleteDialogAction(label);
       expect(action.hitTestable(), findsOneWidget);
       expect(tester.getSize(action).width, greaterThanOrEqualTo(44));
-      expect(tester.getSize(action).height, greaterThanOrEqualTo(44));
+      expect(tester.getSize(action).height, greaterThanOrEqualTo(52));
       expect(tester.getRect(action).bottom, lessThanOrEqualTo(safeBottom));
     }
+    expect(
+      tester.getRect(_deleteDialogAction('Annuler')).bottom,
+      lessThan(tester.getRect(_deleteDialogAction(_deleteLabel)).top),
+    );
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
     expect(find.text(_deleteTitle), findsNothing);
@@ -4262,9 +4638,10 @@ class _Flow {
 
   void expectFold(String amount) {
     expect(find.text('Décembre 2026').hitTestable(), findsOneWidget);
-    expect(find.text('Total du mois en cours').hitTestable(), findsOneWidget);
+    expect(find.text('Total du mois').hitTestable(), findsOneWidget);
+    expect(find.bySemanticsLabel('Total du mois en cours'), findsOneWidget);
     expect(find.text(amount).hitTestable(), findsWidgets);
-    expect(find.text('Ajouter une dépense').hitTestable(), findsOneWidget);
+    expect(_addButton.hitTestable(), findsOneWidget);
   }
 
   void expectDetail(

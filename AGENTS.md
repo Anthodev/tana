@@ -4,7 +4,7 @@
 
 ## UI and UX
 
-Before changing layout, visual tokens, navigation, copy, settings, or monthly totals, read the relevant sections of [DESIGN.md](DESIGN.md). It defines the accepted Halo design and the UI behavior to preserve. Keep the specification and implementation aligned when an approved change alters that contract. The local HTML under `docs/prototypes/` is an optional visual reference, not a runtime dependency; `docs/` is ignored and may be absent from a checkout.
+Before changing layout, visual tokens, navigation, copy, settings, or monthly totals, read the relevant sections of [DESIGN.md](DESIGN.md). It defines the accepted Shelf design and the UI behavior to preserve. Keep the specification and implementation aligned when an approved change alters that contract. The local HTML under `docs/prototypes/` is an optional visual reference, not a runtime dependency; `docs/` is ignored and may be absent from a checkout.
 
 ## Graft — repository context graph
 

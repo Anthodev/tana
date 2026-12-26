@@ -1,13 +1,13 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../halo/halo.dart';
+import '../l10n/l10n.dart';
 import 'payment.dart';
 import 'payment_format.dart';
 import 'payment_page_parts.dart';
 import 'payment_store.dart';
 import 'recurrence.dart';
 
-const _effectiveDateLabel = 'Date d’effet';
 final _lastEntryDate = DateTime.utc(9999, 12, 31);
 
 enum RecurringAction { changeAmount, end, correctAmount }
@@ -34,7 +34,8 @@ class _RecurringActionPageState extends State<RecurringActionPage> {
   final _statusKey = GlobalKey();
   TextEditingController? _amountInput;
   DateTime? _effectiveOn;
-  String? _amountError;
+  bool _amountEdited = false;
+  bool _invalidAmount = false;
   bool _dateError = false;
   bool _saving = false;
   bool _saveFailed = false;
@@ -52,19 +53,26 @@ class _RecurringActionPageState extends State<RecurringActionPage> {
   @override
   void initState() {
     super.initState();
-    switch (widget.action) {
-      case RecurringAction.changeAmount:
-        _amountInput = TextEditingController();
-      case RecurringAction.end:
-        break;
-      case RecurringAction.correctAmount:
-        final cents = widget.occurrence.amountCents;
-        final centimes = (cents % 100).toString().padLeft(2, '0');
-        _amountInput = TextEditingController(text: '${cents ~/ 100},$centimes');
+    if (widget.action != RecurringAction.end) {
+      _amountInput = TextEditingController();
     }
     if (!_isCorrection) {
       _effectiveOn = widget.occurrence.charge.nextDueOnOrAfter(widget.now());
     }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_isCorrection || _amountEdited) return;
+    final input = _amountInput!;
+    final value = input.value;
+    if (!value.composing.isCollapsed) return;
+    final text = formatEditableAmount(
+      widget.occurrence.amountCents,
+      Localizations.localeOf(context),
+    );
+    if (text != value.text) input.value = value.copyWith(text: text);
   }
 
   @override
@@ -126,7 +134,7 @@ class _RecurringActionPageState extends State<RecurringActionPage> {
                 occurrence.charge.nextDueOnOrAfter(effectiveOn) == null));
     final invalidCorrection = _isCorrection && !occurrence.date.isBefore(today);
     setState(() {
-      _amountError = invalidAmount ? kInvalidPaymentAmountMessage : null;
+      _invalidAmount = invalidAmount;
       _dateError = invalidEffectiveDate;
       _saveFailed = invalidCorrection;
       _saving = !invalidAmount && !invalidEffectiveDate && !invalidCorrection;
@@ -169,9 +177,9 @@ class _RecurringActionPageState extends State<RecurringActionPage> {
       return;
     }
     if (mounted && ModalRoute.of(context)?.isCurrent == true) {
-      Navigator.of(context).pop<({int? correctedAmountCents})>(
-        (correctedAmountCents: _isCorrection ? amountCents : null),
-      );
+      Navigator.of(context).pop<({int? correctedAmountCents})>((
+        correctedAmountCents: _isCorrection ? amountCents : null,
+      ));
     }
   }
 
@@ -202,27 +210,27 @@ class _RecurringActionPageState extends State<RecurringActionPage> {
   );
 
   Widget _buildForm(BuildContext context) {
+    final strings = context.l10n;
+    final locale = Localizations.localeOf(context);
     final colors = HaloColors.of(context);
     final occurrence = widget.occurrence;
     final amountInput = _amountInput;
     final effectiveOn = _effectiveOn;
     final (title, help, submitLabel) = switch (widget.action) {
       RecurringAction.changeAmount => (
-        'Changer le montant',
-        'Le montant s’applique à partir de cette date, '
-            'jusqu’au prochain changement prévu.',
-        'Enregistrer le montant',
+        strings.changeAmount,
+        strings.changeAmountHelp,
+        strings.saveAmount,
       ),
       RecurringAction.end => (
-        'Arrêter la récurrence',
-        'Les échéances à partir de cette date seront retirées. '
-            'Les précédentes restent dans l’historique.',
-        'Confirmer l’arrêt',
+        strings.stopRecurrence,
+        strings.stopRecurrenceHelp,
+        strings.confirmStop,
       ),
       RecurringAction.correctAmount => (
-        'Corriger ce montant',
-        'Seul le montant de cette échéance sera corrigé.',
-        'Enregistrer la correction',
+        strings.correctAmount,
+        strings.correctAmountHelp,
+        strings.saveCorrection,
       ),
     };
     return PaymentPageLayout(
@@ -232,34 +240,39 @@ class _RecurringActionPageState extends State<RecurringActionPage> {
         children: [
           PaymentHeading(
             eyebrow: occurrence.charge.kind == RecurringKind.subscription
-                ? kSubscriptionTypeLabel
-                : kPaymentTypeLabel,
+                ? strings.subscription
+                : strings.payment,
             title: title,
           ),
           const SizedBox(height: 17),
-          if (_isCorrection)
-            PaymentProperty(
-              label: 'Échéance',
-              value: formatPaymentLongDate(occurrence.date),
+          if (_isCorrection) ...[
+            PaymentProperties(
+              rows: [
+                PaymentProperty(
+                  label: strings.dueDate,
+                  value: formatPaymentLongDate(occurrence.date, locale),
+                ),
+              ],
             ),
+            const SizedBox(height: 14),
+          ],
           if (amountInput != null) ...[
             ExcludeFocus(
               excluding: _saving,
               child: IgnorePointer(
                 ignoring: _saving,
                 child: HaloTextField(
-                  label: kPaymentAmountLabel,
+                  label: strings.amountLabel,
                   controller: amountInput,
-                  hintText: kPaymentAmountPlaceholder,
+                  hintText: strings.amountHint,
                   keyboardType: const TextInputType.numberWithOptions(
                     decimal: true,
                   ),
                   textInputAction: TextInputAction.done,
-                  errorText: _amountError,
+                  errorText: _invalidAmount ? strings.invalidAmount : null,
                   onChanged: (_) {
-                    if (_amountError != null) {
-                      setState(() => _amountError = null);
-                    }
+                    _amountEdited = true;
+                    if (_invalidAmount) setState(() => _invalidAmount = false);
                   },
                 ),
               ),
@@ -267,13 +280,17 @@ class _RecurringActionPageState extends State<RecurringActionPage> {
             const SizedBox(height: 12),
           ],
           if (!_isCorrection)
-            PaymentProperty(
-              label: _effectiveDateLabel,
-              value: effectiveOn == null
-                  ? 'À choisir'
-                  : formatPaymentLongDate(effectiveOn),
-              enabled: !_saving,
-              onPressed: _pickDate,
+            PaymentProperties(
+              rows: [
+                PaymentProperty(
+                  label: strings.effectiveDate,
+                  value: effectiveOn == null
+                      ? strings.dateNotChosen
+                      : formatPaymentLongDate(effectiveOn, locale),
+                  enabled: !_saving,
+                  onPressed: _pickDate,
+                ),
+              ],
             ),
           Text(help, style: HaloTypography.summaryNote(colors)),
           const SizedBox(height: 17),
@@ -284,8 +301,8 @@ class _RecurringActionPageState extends State<RecurringActionPage> {
               liveRegion: true,
               child: Text(
                 _dateError
-                    ? 'Choisissez une date d’effet valide.'
-                    : 'Impossible d’enregistrer la modification.',
+                    ? strings.invalidEffectiveDate
+                    : strings.changeSaveError,
                 style: TextStyle(color: colors.error),
               ),
             ),
