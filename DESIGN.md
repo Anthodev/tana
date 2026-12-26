@@ -8,7 +8,9 @@ Normative specification for the **Shelf** visual direction in the tana mobile ap
 
 **In scope.** The visual migration of the existing app to Shelf: Home (including the calendar cabinet and the add FAB), Day, Detail, Add, Edit, the recurring-entry actions, Settings (including the add-button position), and the Sources catalog, source editor, logo picker, and logo credits. Shared tokens, materials, accessibility rules, motion, and the Flutter translation rules in §11 are in scope. Business flows, labels, totals semantics, and persistence contracts in §3–§4 MUST be preserved.
 
-**Out of scope.** Software architecture, persistence internals, sync, and new features. The prototype demos numbered #14–#18 — languages, installments, the to-date/upcoming split, limits, and currency conversion — are future demos, not part of this migration (§13). They MUST NOT be implemented by the Shelf transposition.
+**Languages.** Android supports French and English throughout Shelf, including empty states, errors, dialogs, dates, and accessibility announcements. French examples below specify the French interface.
+
+**Out of scope.** Software architecture, persistence internals, sync, and prototype demos #15–#18: installments, the to-date/upcoming split, limits, and currency conversion (§13).
 
 **Prototype.** Local-only and git-ignored: `docs/prototypes/tana-mobile.html`. It may be absent from a fresh clone; this document is the self-contained, normative source of truth. It is a mobile, single-surface prototype: no desktop frame, no variant selector, and no theme or preorder URL parameters. Only the calendar view may appear in its URL (`?month=YYYY-MM`, `?view=month`), and that mechanism is prototype-only (§12). Verification views: 390×844 and 320×640, light and dark, including the compact adjustments at ≤365 px width (§7). Check focus order, visible focus, Enter/Space activation, no horizontal scrolling, and a local `file://` load.
 
@@ -96,6 +98,11 @@ Dedicated screen reached from the header pill, with `Retour` at the top (§8.2).
 2. **Position du bouton d'ajout**: a two-choice segment `Gauche` / `Droite` (§3.4, §8.3).
 3. **Inclure les précommandes dans le total**: description `Les précommandes restent visibles dans « À recevoir ».`, switch on the right (§8.3).
 4. **Sources** row: a full-width line row (§8.2) opening the catalog (§3.9).
+5. **Langue** / **Language**: `Système` / `Français` / `English`, without a description. Only `Système` becomes `System` in English.
+
+New and upgraded installations start on System. Use the first French or English language in Android preference order, regardless of region, or French if none matches or the list is unavailable. Use `fr-FR` and `en-GB` respectively. Save the choice, not the resolved language. An explicit choice ignores device changes; returning to System uses the current list.
+
+Switch languages on the current screen only after saving succeeds. A failed write keeps the previous choice and language and announces the error in the language block. Keep open dialogs, field contents, selections, and the current step. Never translate names, brands, or saved entries.
 
 The theme applies immediately to every screen and the selected mode survives a normal close and relaunch. Système follows changes to the device theme; Clair and Sombre override it. The inclusion switch affects only the total, its note, and the daily totals in day labels (`Hors total`) — never the lists or counters. Retour returns to Home and restores focus to the Réglages pill.
 
@@ -148,7 +155,7 @@ The screen title is `Quelle dépense ?` at Type and the step's own name afterwar
 | Type | Two full-width choice rows: `Abonnement` (arrows icon) and `Paiement` (bag icon). | Choice → Service or Name |
 | Service | Two-column grid: `Autre`, then favorites, then remaining sources. | Choice → Name (`Autre`) or Amount (listed source) |
 | Name | Name field; for a subscription a full-width `Créer une source` secondary button; for a payment, an optional source line control, then the `Précommande` toggle row (checkbox right). | `Suivant` |
-| Montant | Prominent amount field, decimal keyboard, placeholder `0,00…`. | `Suivant` |
+| Montant | Prominent amount field, decimal keyboard, placeholder `0,00` or `0.00`. | `Suivant` |
 | Récurrence | Choice rows `Une seule fois`, `Tous les mois`, `Tous les ans`, according to type. | Choice → Date or Summary |
 | Date | Explicitly chosen `Date de sortie` (preorder) or `Date du premier prélèvement` (recurring, defaults to today). | `Suivant` |
 | Récapitulatif | Type, name, source (when it differs), amount, recurrence, date; date editable for a one-off payment. | `Enregistrer` |
@@ -202,7 +209,8 @@ The logo picker is titled `Choisir un logo`, with a `Rechercher` search field (f
 - A yearly recurring item is due only in its anniversary month.
 - Recurring dues before today retain their dated amount and saved source across relaunch. Dues today and later use the amount scheduled for the actual due date. A price or stop boundary applies on the selected date, including an end-of-month clamped due that falls on it. Correcting a past due changes only that date's amount and month total.
 - A one-off expense counts only in its own month.
-- The total is always formatted in euros with locale `fr-FR`, two decimals, and tabular figures. The localized string remains the source of truth for copying and assistive technology; drawn numerals are a visual rendering of it (§6.3).
+- Display exact cents in EUR with two decimals and tabular figures: `1 234,56 €` in French, `€1,234.56` in English. A minus sign precedes the whole amount. Drawn numerals and assistive technology use the same string (§6.3). Changing language never converts or rounds amounts.
+- In both languages accept comma or point as the decimal separator and only spaces for grouping. `1 234,56` and `1234.56` mean 123456 cents; reject `1,234` and `1,234.56`. Prefill editable amounts without grouping or currency. Only untouched automatic values follow a locale change.
 
 ## 5. Tokens and materials
 
@@ -302,7 +310,7 @@ Base button text is 15 px, weight 600, line height 1.3, centered flex with 9 px 
 
 ### 6.2 Lists and figures in text
 
-List prices, dates, counters, and property values are ordinary text in the system font with tabular figures. Amounts are formatted `fr-FR` EUR with two decimals (§4). The two-digit counters (`pad`) are text.
+List prices, dates, counters, and property values are ordinary text in the system font with tabular figures. Format EUR amounts as in §4. Use civil dates: `Décembre 2026` / `December 2026`, `12 déc.` / `12 Dec`, `12 décembre 2026` / `12 December 2026`, `samedi 12 décembre` / `Saturday 12 December`. Calendar columns run Monday to Sunday with localized abbreviations without trailing periods. The two-digit counters (`pad`) are text.
 
 ### 6.3 Drawn numerals ("figures")
 
@@ -323,7 +331,7 @@ The month total, the Detail amount, and the day numbers drawn over calendar obje
 9  M5 24C11 23 16 16 16 9C16 0 2 -1 2 9C2 18 15 17 16 9
 ```
 
-- Non-digit characters (currency symbol, decimal comma, spaces, group separators) are set as ordinary text in the inherited font at the same size, so localized strings such as `1 234,56 €` render mixed but aligned.
+- Non-digit characters (currency symbol, decimal and grouping separators, spaces) use the inherited font at the same size, aligned with the drawn digits in either language.
 - The localized plain-text string is always present in the DOM/screen-reader tree (visually hidden span) and the drawn glyphs are `aria-hidden`: copying, very large values, and assistive technology use the real string. The total switches to its wide size when the formatted string exceeds 9 characters, and drawn totals may wrap (`overflow-wrap: anywhere`) rather than clip.
 - Drawn numerals are used **only** for the month total, the Detail amount, and calendar day objects. Every other amount is text (§6.2).
 
@@ -395,7 +403,7 @@ The month chevrons and the `Gauche`/`Droite` segment are symmetric pairs: equal 
 
 ### 8.3 Segments and switches
 
-- **Segment** (Thème, FAB position): `--shade` track, 10 px radius, 4 px padding, margin-top 9 px. Each choice is `flex: 1` (equal widths — the symmetry is structural), min-height 44 px, 10 px radius, 14 px (13 px compact), `--muted`. The checked choice uses `--accent` background, `--on` text, weight 680. It is a radio group labelled by its legend/block title (`Thème`, `Position du bouton d’ajout`).
+- **Segment** (theme, FAB position, language): `--shade` track, 10 px radius, 4 px padding, margin-top 9 px. Each choice is `flex: 1` (equal widths), min-height 44 px, 10 px radius, 14 px (13 px compact), `--muted`. Stack choices when the labels no longer fit. The checked choice uses `--accent` background, `--on` text, weight 680. Each radio group has its own block title as its accessible name.
 - **Switch** (inclusion, Précommande toggle): the hit target is 50 × 44 px; the drawn track is inset 8 px vertically (28 px high, 30 px radius) in `--muted`, becoming `--accent` when on. The knob is 20 px, `--paper` off / `--on` on, resting 4 px from the left and translating 22 px right when on. Checked state is never conveyed by color alone (the native checkbox semantics carry it). On write failure the switch/segment reverts to the persisted value.
 
 ### 8.4 Calendar objects
@@ -495,11 +503,11 @@ Under `prefers-reduced-motion: reduce`, month changes, expansion, saves, and tog
 - Calendar day buttons carry the composed label of §3.2 (date, every entry's `Type · name`, daily total or `Hors total`); objects, numerals, and badges are decorative. Today is exposed as `aria-current="date"`. The weekday header is `aria-hidden`. The cabinet group is labelled `Total par jour`; the month nav is labelled `Mois`; the month heading is a polite live region.
 - Drawn numerals never replace text: the localized string is present for assistive technology and copying (§6.3).
 - Chevrons and icons are decorative (`aria-hidden`). Source logos are decorative. Search status is announced politely without moving focus out of the query field. Source-row actions include the source name in their accessible labels. Each favorite star is one keyboard-operable toggle button with pressed state and the `Ajouter …` / `Retirer …` labels of §3.11.
-- The Réglages pill has an explicit label (`Réglages`) despite being icon-only. Theme and FAB-position segments are radio groups labelled by their titles. Switches carry their full label including the hint text.
+- The icon-only settings pill has an explicit label (`Réglages` / `Settings`). Theme, FAB position and language are separate named radio groups, even when two choices read `System`. Switches carry their full label including the hint text.
 - Screen changes are announced by focus on the title or, at Name, Amount, and logo search, on the first field. Saving and failures are announced through the status region (§8.7).
 - Every touch target is at least 44 px. Bottom and side safe areas are respected everywhere (§7), especially for the FAB and the sticky bar.
 - Long names are neither truncated nor reduced: the row grows, the amount wraps with the name, and the chevron stays right. At 320 px wide, no horizontal scrolling may appear.
-- All quoted French UI strings are exact literals. Do not translate, title-case, or paraphrase them.
+- Preserve the quoted French wording in French. English labels, hints, errors, and announcements must convey the same information.
 - Focus order matches visual order; focus is restored on Back exactly as specified in §8.8.
 
 ## 10. Motion and interaction mapping (summary)
@@ -564,27 +572,27 @@ Do not reproduce (prototype-only):
 
 ## 13. Future demos (out of scope for this migration)
 
-The approved prototype also demonstrates five features that are **not** part of the existing app and **not** part of this visual migration. They are documented here only to keep them visibly separate; implementing any of them is a future, separately-specified change:
+Four prototype features remain out of scope:
 
 | Demo | Prototype behavior (for reference only) | Target now |
 |---|---|---|
-| #14 Languages | `Langue` setting (Système/Français/English), full EN string table, `en-GB` locale, device-language detection | French UI only, `fr-FR` formatting (§4, §9) |
 | #15 Installments (mensualités) | `parts` recurrence: count 2–120 split, `Échéancier` schedule, `Mensualité n/m` rows, purchase-total property, `Supprimer l’achat` | No installments; recurrences are one-off/monthly/yearly (§3.8–§3.9) |
 | #16 Split (ventilation) | `Afficher « À ce jour » et « À venir »` toggle and the "À ce jour / À venir" buckets in the summary base | Single monthly total only (§3.1) |
 | #17 Limits (plafonds) | Default and per-month limits, `Plafond du mois · spent / limit` line, downward dialogs, `Plafond mis à jour.` | No limits anywhere; nothing blocks a save for budget reasons |
-| #18 Currency conversion | `Devise` setting (EUR/USD/GBP/JPY), simulated reference rates, conversion review screen and history, per-date freezing | Single currency, EUR, `fr-FR` (§4); all amounts stay as stored |
+| #18 Currency conversion | `Devise` setting (EUR/USD/GBP/JPY), simulated reference rates, conversion review screen and history, per-date freezing | EUR only, formatted by language (§4); all amounts stay as stored |
 
-The prototype's day-object for installments, its split buckets, limit line, and conversion screens MUST NOT be transposed. If a future ticket adopts any of #14–#18, §3–§9 must be amended in that change, not inferred from the demo.
+The prototype's day-object for installments, its split buckets, limit line, and conversion screens MUST NOT be transposed. If a future ticket adopts any of #15–#18, §3–§9 must be amended in that change, not inferred from the demo.
 
 ## 14. Acceptance checklist
 
 | Area | MUST pass |
 |---|---|
-| Total and data | Default total = month one-offs + recurring dues + preorders releasing in the month. Turning inclusion off removes preorders from the total and changes the note; "À recevoir" and its counter do not change; day labels switch affected totals to `Hors total`; turning it on restores the exact previous total. Other-month preorders appear in neither the list nor the total. Monthly items are counted every month from their first charge with end-of-month clamping; yearly items only in their anniversary month. Total is formatted in EUR `fr-FR`, two decimals, tabular, and rendered in drawn numerals with the plain string kept for assistive technology. |
+| Total and data | Default total = month one-offs + recurring dues + preorders releasing in the month. Turning inclusion off removes preorders from the total and changes the note; "À recevoir" and its counter do not change; day labels switch affected totals to `Hors total`; turning it on restores the exact previous total. Other-month preorders appear in neither the list nor the total. Monthly items are counted every month from their first charge with end-of-month clamping; yearly items only in their anniversary month. Drawn and accessible totals match in both languages (§4). |
+| Language | Verify §3.6 after relaunch and on device language changes. Test both languages at both reference sizes in light and dark modes, including larger text, keyboard navigation, validation, failed saves, and retries. Names, icons, dates and cents must survive the switch unchanged. |
 | Home and calendar | Order is season band (header, month, cabinet), summary base, À recevoir, Dépenses. Header shows the shelf mark, "tana", the icon-only Réglages pill, and — only while pinned — `Mois en cours`. Month chevrons are symmetric 44 px targets; the year span is smaller/lighter; ` en cours` is heard only on the calendar month. Shelves show plank + depth strip behind every week; plain days are text, entry days are object buttons with the correct first-entry object, drawn day number, count badge, today marker, and composed accessible label. Collapsed shows exactly one week (today's, else first entry's, else the 1st's); the fold toggle expands/collapses with correct `aria-expanded` and labels. One-entry days open Detail; multi-entry days open the Day page. The total sits in the summary base with the exact note literals. |
 | FAB and Settings | FAB is 56 dp, 20 dp from the bottom and its side (+ safe areas), label `Ajouter une dépense`, and content scrolls clear of it. `Gauche`/`Droite` persists across relaunch, applies on the next Home display, and flips neither the layout nor any other control. `Système`/`Clair`/`Sombre` apply immediately to every screen and persist after relaunch; `Système` follows device theme changes; manual modes override them. Inclusion is on by default and understandable without color alone. Retour returns Home and focuses the Réglages pill. A failed position/theme/include write reverts the control to the persisted value. |
 | Detail, Add, Edit, Delete | Detail shows the correct eyebrow, title, drawn amount with entry icon, and dates. A subscription shows both its first-charge date and the selected occurrence's due date. Add follows Type → Service (subscription) / Name (payment or `Autre`) → Amount → Recurrence → conditional Date → Summary. `Autre` opens the free name; `Suivant` there continues without a source, whereas `Créer une source` optionally saves a reusable source prefilled from the draft, selects it, and advances to Amount. `Annuler` or Back changes nothing. In the payment picker `Autre` comes first, clears the selected source but keeps the title, whereas Retour or Back keeps both. A preorder forces one-off recurrence and an explicitly chosen release date. A one-off payment has no Date step and stays editable at the summary. Validation blocks empty names, amounts ≤ 0, and invalid dates with the French field messages. Step numbers are two digits; the primary label is `Suivant` then `Enregistrer`. Saving either type returns to Home, announces `Fiche enregistrée.`, and settles the placed object when the entry is due in the displayed month. Editing a one-off payment changes only its name, amount, or date, returns to Detail, and announces `Fiche enregistrée.` In the delete confirmation, `Annuler` has initial focus; cancelling preserves the payment. Confirming removes only that payment permanently and returns to Home with the lists and total refreshed. |
 | History, pin, and swipe | Previous/next show only the selected month's rows and total, including future preorders. The heading announces changes, the arrows keep focus, and `Mois en cours` resets to the live month from the header row, collapses the calendar, and focuses the heading. The calendar month is labelled current to assistive technology even while pinned (clock decides, not the pin). Editing a future preorder's date refreshes its original displayed month. Recurring price changes and stops apply from the chosen date without rewriting past amounts. Correction changes only the selected past due and announces success; cancel does not write, and a failure can be retried with the same draft. A cabinet swipe (\|dx\| > 55 dp, dominant axis) acts exactly like the chevrons; vertical scroll and pinch are untouched. After relaunch Home starts on the live month, collapsed, and earlier months retain their dates, amounts, and saved source names. |
 | Sources and logos | Opening the logo picker may fetch the Dashboard Icons catalog. Matching logos appear beside their names before selection; offscreen results are not all downloaded up front. The search text stays on-device, and viewing saved sources or choosing a source for an expense does not make network requests. Custom sources, chosen logos, and favorites survive relaunch in airplane mode, and a downloaded image is deleted only after its last reference is removed. Real logos render 30 dp in a 40 dp tile with the white-background rule (dark theme, or `debian-open-logo`); failures fall back to the §8.5 substitute icon and the source stays usable. Names and actions wrap at both reference widths with no horizontal scrolling. The star works without a logo and moves the row between sections without duplicating it. Both pickers show `Autre` first when available, then favorites, then remaining sources; custom alphabetical order and built-in order are retained within each group. Source cards share one size and retain full accessible labels for wrapped names. An empty query shows a prompt; a miss, catalog failure, or image download failure still permits saving without a logo. Credits remain reachable with the bundled-mark attributions. Cancelling the editor does not write; returning from the picker without a selection preserves the draft. Changing favorites, replacing or removing a logo, or deleting a source does not change saved fiches, source labels, dates, or totals. |
 | Visual, motion, and Flutter surface | Light and dark tokens from §5.1 are used without substitution; calendar objects use their fixed fills in both themes. The season gradient, summary base mix, shelf boards, and secondary gradient are reproduced; no motif sits in front of content and there is no glass or card shadow. Buttons have resting, hover (fine pointer), pressed, disabled (46%), and focus states; the FAB press scale, month-turn slide, placed settle, and switch transition vanish under reduced motion while swipe and fold keep working. Every touch target is at least 44 dp and safe areas are respected. Text contrast reaches 4.5:1 including hover/pressed, focus reaches 3:1 (in practice ≥7:1). At 320 dp and 390 dp there is no horizontal scrolling; the ≤365 dp compact rules apply. The Flutter surface matches this document dp-for-dp (§11): symmetric chevrons, scoped cabinet swipe, heading-focus navigation, custom-painted numerals/objects/icons, and dynamic system-bar color. Demo data, URL state, the desktop frame, and the bundled-only picker subset are absent from the target. |
-| Future demos absent | No language setting or non-French UI strings, no installments, no to-date/upcoming split, no default or monthly limits, and no currency setting or conversion appear anywhere in the transposed app (§13). EUR `fr-FR` formatting is the only currency behavior. |
+| Future demos absent | No installments, to-date/upcoming split, default or monthly limits, currency setting or conversion (§13). EUR only. |

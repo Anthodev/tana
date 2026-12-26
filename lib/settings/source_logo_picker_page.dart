@@ -5,6 +5,7 @@ import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../halo/halo.dart';
+import '../l10n/l10n.dart';
 import '../payments/dashboard_icons.dart';
 import '../payments/payment_page_parts.dart';
 import '../payments/source_logo_catalog.dart';
@@ -235,14 +236,14 @@ class _SourceLogoPickerPageState extends State<SourceLogoPickerPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const PaymentHeading(
-                  eyebrow: 'Sources',
-                  title: 'Choisir un logo',
+                PaymentHeading(
+                  eyebrow: context.l10n.sources,
+                  title: context.l10n.chooseLogo,
                   focusTitle: false,
                 ),
                 const SizedBox(height: 18),
                 HaloTextField(
-                  label: 'Rechercher un logo',
+                  label: context.l10n.searchLogo,
                   controller: _query,
                   focusNode: _queryFocus,
                   autofocus: true,
@@ -252,7 +253,7 @@ class _SourceLogoPickerPageState extends State<SourceLogoPickerPage> {
                 ),
                 const SizedBox(height: 8),
                 PaymentChoice(
-                  label: 'Crédits des logos',
+                  label: context.l10n.logoCredits,
                   layout: PaymentChoiceLayout.line,
                   onPressed: _openCredits,
                 ),
@@ -274,27 +275,24 @@ class _SourceLogoPickerPageState extends State<SourceLogoPickerPage> {
       key: _downloadStatusKey,
       padding: const EdgeInsets.only(bottom: 12),
       child: failed == null
-          ? const Row(
+          ? Row(
               children: [
-                ExcludeSemantics(
+                const ExcludeSemantics(
                   child: SizedBox.square(
                     dimension: 18,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   ),
                 ),
-                SizedBox(width: 8),
-                Expanded(child: _LogoStatus('Téléchargement du logo…')),
+                const SizedBox(width: 8),
+                Expanded(child: _LogoStatus(context.l10n.downloadingLogo)),
               ],
             )
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const _LogoStatus(
-                  'Impossible de télécharger le logo. Vous pouvez enregistrer la source sans logo.',
-                  failed: true,
-                ),
+                _LogoStatus(context.l10n.logoDownloadError, failed: true),
                 HaloTextButton(
-                  label: 'Réessayer',
+                  label: context.l10n.retry,
                   onPressed: () => _download(failed),
                 ),
               ],
@@ -314,12 +312,9 @@ class _SourceLogoPickerPageState extends State<SourceLogoPickerPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (_onlineError != null)
-                const _LogoStatus(
-                  'Catalogue en ligne indisponible.',
-                  failed: true,
-                )
+                _LogoStatus(context.l10n.onlineCatalogUnavailable, failed: true)
               else
-                const _LogoStatus('Chargement du catalogue en ligne…'),
+                _LogoStatus(context.l10n.loadingOnlineCatalog),
               const SizedBox(height: 8),
               _buildBundledSection(),
             ],
@@ -362,13 +357,10 @@ class _SourceLogoPickerPageState extends State<SourceLogoPickerPage> {
       future: _catalog,
       builder: (_, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
-          return const _LogoStatus('Chargement des logos…');
+          return _LogoStatus(context.l10n.loadingLogos);
         }
         if (!snapshot.hasData) {
-          return const _LogoStatus(
-            'Impossible de charger les logos. Vous pouvez enregistrer la source sans logo.',
-            failed: true,
-          );
+          return _LogoStatus(context.l10n.logosLoadError, failed: true);
         }
         final results = snapshot.requireData.search(_query.text);
         return Column(
@@ -404,18 +396,18 @@ class _SourceLogoPickerPageState extends State<SourceLogoPickerPage> {
     required bool capped,
   }) {
     final status = switch (results.length) {
-      0 when _query.text.trim().isEmpty => 'Saisissez un nom de service.',
-      0 => 'Aucun logo trouvé.',
-      1 => '1 logo trouvé.',
-      final count when capped =>
-        '$count résultats affichés. Précisez votre recherche.',
-      final count => '$count logos trouvés.',
+      0 when _query.text.trim().isEmpty => context.l10n.logoSearchPrompt,
+      final count when capped => context.l10n.logoResultsCapped(count),
+      final count => context.l10n.logoResults(count),
     };
     return _LogoStatus(
       status,
       semanticsLabel: results.isEmpty || results.length > 3
           ? null
-          : '$status ${results.map(name).join(', ')}.',
+          : context.l10n.logoResultsAnnouncement(
+              status,
+              results.map(name).join(', '),
+            ),
     );
   }
 
@@ -564,22 +556,25 @@ class _SourceLogoCreditsPageState extends State<_SourceLogoCreditsPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const PaymentHeading(eyebrow: 'Sources', title: 'Crédits des logos'),
+          PaymentHeading(
+            eyebrow: context.l10n.sources,
+            title: context.l10n.logoCredits,
+          ),
           const SizedBox(height: 18),
           FutureBuilder<String>(
             future: _credits,
             builder: (context, snapshot) {
               if (snapshot.connectionState != ConnectionState.done) {
-                return const _LogoStatus('Chargement des crédits…');
+                return _LogoStatus(context.l10n.loadingCredits);
               }
               if (!snapshot.hasData) {
-                return const _LogoStatus(
-                  'Crédits indisponibles.',
+                return _LogoStatus(
+                  context.l10n.creditsUnavailable,
                   failed: true,
                 );
               }
               return SelectableText(
-                snapshot.requireData,
+                '${context.l10n.logoCreditsNotice}\n\n${snapshot.requireData}',
                 style: TextStyle(
                   fontSize: 14,
                   height: 1.55,

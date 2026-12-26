@@ -25,7 +25,7 @@ class _Calendar extends StatefulWidget {
   final int? placed;
   final ValueChanged<int> onStep;
   final _OpenDay onOpen;
-  final VoidCallback onFold;
+  final VoidCallback? onFold;
 
   @override
   State<_Calendar> createState() => _CalendarState();
@@ -37,7 +37,7 @@ class _CalendarState extends State<_Calendar> {
   Offset? _start;
 
   void _toggle() {
-    widget.onFold();
+    widget.onFold!();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final fold = _fold.currentContext?.findRenderObject();
       if (fold == null) return;
@@ -74,6 +74,11 @@ class _CalendarState extends State<_Calendar> {
     final anchor =
         widget.today ?? (entries.isEmpty ? 1 : entries.keys.reduce(math.min));
     final active = (offset + anchor - 1) ~/ 7;
+    final strings = context.l10n;
+    final weekday = DateFormat(
+      'EEE',
+      Localizations.localeOf(context).toString(),
+    );
     final compact = MediaQuery.sizeOf(context).width <= 365;
     final reduced = MediaQuery.disableAnimationsOf(context);
     return Column(
@@ -108,7 +113,7 @@ class _CalendarState extends State<_Calendar> {
           child: Semantics(
             container: true,
             explicitChildNodes: true,
-            label: 'Total par jour',
+            label: strings.dailyTotal,
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 394),
               child: Column(
@@ -116,20 +121,15 @@ class _CalendarState extends State<_Calendar> {
                   ExcludeSemantics(
                     child: Row(
                       children: [
-                        for (final day in const [
-                          'lun',
-                          'mar',
-                          'mer',
-                          'jeu',
-                          'ven',
-                          'sam',
-                          'dim',
-                        ])
+                        // 1 January 2024 was a Monday.
+                        for (var day = 1; day <= 7; day++)
                           Expanded(
                             child: FittedBox(
                               fit: BoxFit.scaleDown,
                               child: Text(
-                                day,
+                                weekday
+                                    .format(DateTime.utc(2024, 1, day))
+                                    .replaceFirst('.', ''),
                                 style: TextStyle(
                                   color: colors.day,
                                   fontSize: 12,
@@ -187,7 +187,7 @@ class _CalendarState extends State<_Calendar> {
           key: _fold,
           expanded: widget.expanded,
           child: TextButton(
-            onPressed: _toggle,
+            onPressed: widget.onFold == null ? null : _toggle,
             style: paymentControlStyle(
               context,
               padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -198,7 +198,9 @@ class _CalendarState extends State<_Calendar> {
               children: [
                 Flexible(
                   child: Text(
-                    widget.expanded ? 'Replier le mois' : 'Voir tout le mois',
+                    widget.expanded
+                        ? strings.collapseMonth
+                        : strings.showFullMonth,
                     style: const TextStyle(fontSize: 14),
                     textAlign: TextAlign.center,
                   ),
@@ -249,7 +251,7 @@ class _CalendarState extends State<_Calendar> {
               child: FittedBox(
                 fit: BoxFit.scaleDown,
                 child: Semantics(
-                  hint: today ? 'Aujourd’hui' : null,
+                  hint: today ? context.l10n.today : null,
                   child: plain,
                 ),
               ),
@@ -257,8 +259,8 @@ class _CalendarState extends State<_Calendar> {
           )
         else
           _ShelfAction(
-            label: _dayLabel(items, widget.include),
-            hint: today ? 'Aujourd’hui' : null,
+            label: _dayLabel(context, items, widget.include),
+            hint: today ? context.l10n.today : null,
             lift: true,
             onTap: (opener) => widget.onOpen(items, opener),
             child: _Arrival(
@@ -328,18 +330,31 @@ class _CalendarState extends State<_Calendar> {
   }
 }
 
-String _dayLabel(List<LedgerExpense> entries, bool include) {
-  final names = entries.map((e) => '${_typeOf(e)} · ${e.name}').join(', ');
+String _dayLabel(
+  BuildContext context,
+  List<LedgerExpense> entries,
+  bool include,
+) {
+  final strings = context.l10n;
+  final locale = Localizations.localeOf(context);
+  final names = entries
+      .map((e) => strings.dayEntryLabel(_typeOf(e).label(strings), e.name))
+      .join(', ');
   final counted = entries.where((e) => include || !_preorder(e));
   final amount = counted.isEmpty
-      ? 'Hors total'
+      ? strings.excludedFromTotal
       : formatPaymentAmount(
           counted.fold(
             BigInt.zero,
             (sum, e) => sum + BigInt.from(e.amountCents),
           ),
+          locale,
         );
-  return '${formatPaymentLongDate(entries.first.date)} · $names · $amount';
+  return strings.dayLabel(
+    formatPaymentLongDate(entries.first.date, locale),
+    names,
+    amount,
+  );
 }
 
 class _Arrival extends StatelessWidget {

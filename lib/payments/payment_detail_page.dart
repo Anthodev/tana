@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../halo/halo.dart';
 import '../halo/status_announcement.dart';
+import '../l10n/l10n.dart';
 import 'edit_payment_page.dart';
 import 'expense_icon.dart';
 import 'payment.dart';
@@ -104,8 +105,8 @@ class _PaymentDetailPageState extends State<PaymentDetailPage> {
       requestFocus: true,
       barrierColor: const Color(0x88080d24),
       builder: (context) => PaymentDeleteDialog(
-        title: 'Supprimer ce paiement ?',
-        message: const Text('Ce paiement sera définitivement supprimé.'),
+        title: context.l10n.deletePaymentTitle,
+        message: Text(context.l10n.deletePaymentMessage),
         onResponse: (confirmed) => respond(context, confirmed),
       ),
     );
@@ -150,7 +151,7 @@ class _PaymentDetailPageState extends State<PaymentDetailPage> {
         _buildDetail(context),
         if (_saved)
           HaloStatusAnnouncement(
-            'Fiche enregistrée.',
+            context.l10n.entrySaved,
             key: ObjectKey(_payment),
           ),
       ],
@@ -158,33 +159,34 @@ class _PaymentDetailPageState extends State<PaymentDetailPage> {
   );
 
   Widget _buildDetail(BuildContext context) {
+    final strings = context.l10n;
     final payment = _payment;
     final sourceName = payment.sourceName;
     final colors = HaloColors.of(context);
     return PaymentPageLayout(
       onBack: _deleting ? null : _back,
       child: _DetailContent(
-        eyebrow: payment.isPreorder ? kPreorderTypeLabel : kPaymentTypeLabel,
+        eyebrow: payment.isPreorder ? strings.preorder : strings.payment,
         expense: payment,
         store: widget.store,
         titleFocus: _titleFocus,
         rows: [
           if (sourceName != null && sourceName != payment.name)
-            PaymentProperty(label: 'Source', value: sourceName),
-          const PaymentProperty(
-            label: paymentRecurrenceLabel,
-            value: kOneOffRecurrenceSummaryLabel,
-          ),
+            PaymentProperty(label: strings.source, value: sourceName),
+          PaymentProperty(label: strings.recurrence, value: strings.oneOff),
           PaymentProperty(
             label: payment.isPreorder
-                ? preorderReleaseDateLabel
-                : paymentDateLabel,
-            value: formatPaymentLongDate(payment.date),
+                ? strings.releaseDate
+                : strings.paymentDate,
+            value: formatPaymentLongDate(
+              payment.date,
+              Localizations.localeOf(context),
+            ),
           ),
         ],
         actions: [
           HaloPrimaryButton(
-            label: 'Modifier',
+            label: strings.edit,
             icon: ExpenseGlyph(
               kind: ExpenseGlyphKind.edit,
               size: 20,
@@ -199,7 +201,7 @@ class _PaymentDetailPageState extends State<PaymentDetailPage> {
             child: TextButton(
               style: paymentActionStyle(context, destructive: true),
               onPressed: _deleting ? null : _delete,
-              child: const Text('Supprimer'),
+              child: Text(strings.delete),
             ),
           ),
           if (_deleteFailed)
@@ -210,7 +212,7 @@ class _PaymentDetailPageState extends State<PaymentDetailPage> {
                 container: true,
                 liveRegion: true,
                 child: Text(
-                  'Impossible de supprimer le paiement.',
+                  strings.paymentDeleteError,
                   style: TextStyle(color: colors.error),
                 ),
               ),
@@ -367,7 +369,7 @@ class _RecurringChargeDetailPageState extends State<RecurringChargeDetailPage>
         _buildDetail(context),
         if (!identical(_occurrence, widget.occurrence))
           HaloStatusAnnouncement(
-            'Montant corrigé.',
+            context.l10n.amountCorrected,
             key: ObjectKey(_occurrence),
           ),
       ],
@@ -375,6 +377,8 @@ class _RecurringChargeDetailPageState extends State<RecurringChargeDetailPage>
   );
 
   Widget _buildDetail(BuildContext context) {
+    final strings = context.l10n;
+    final locale = Localizations.localeOf(context);
     final occurrence = _occurrence;
     final charge = occurrence.charge;
     final sourceName = occurrence.sourceName;
@@ -387,30 +391,30 @@ class _RecurringChargeDetailPageState extends State<RecurringChargeDetailPage>
     return PaymentPageLayout(
       onBack: _back,
       child: _DetailContent(
-        eyebrow: isSubscription ? kSubscriptionTypeLabel : kPaymentTypeLabel,
+        eyebrow: isSubscription ? strings.subscription : strings.payment,
         expense: occurrence,
         store: widget.store,
         titleFocus: _titleFocus,
         rows: [
           if (sourceName != null && sourceName != charge.name)
-            PaymentProperty(label: 'Source', value: sourceName),
+            PaymentProperty(label: strings.source, value: sourceName),
           PaymentProperty(
-            label: paymentRecurrenceLabel,
-            value: formatRecurringCadence(charge.cadence),
+            label: strings.recurrence,
+            value: formatRecurringCadence(charge.cadence, strings),
           ),
           if (isSubscription)
             PaymentProperty(
-              label: firstChargeDateLabel,
-              value: formatPaymentLongDate(charge.firstChargeOn),
+              label: strings.firstChargeDate,
+              value: formatPaymentLongDate(charge.firstChargeOn, locale),
             ),
           PaymentProperty(
-            label: isSubscription ? 'Échéance' : paymentDateLabel,
-            value: formatPaymentLongDate(occurrence.date),
+            label: isSubscription ? strings.dueDate : strings.paymentDate,
+            value: formatPaymentLongDate(occurrence.date, locale),
           ),
           if (endsOn != null)
             PaymentProperty(
-              label: 'Fin de la récurrence',
-              value: formatPaymentLongDate(endsOn),
+              label: strings.recurrenceEnd,
+              value: formatPaymentLongDate(endsOn, locale),
             ),
         ],
         actions: [
@@ -418,7 +422,7 @@ class _RecurringChargeDetailPageState extends State<RecurringChargeDetailPage>
             TextButton(
               style: seriesControlStyle,
               onPressed: () => _openAction(RecurringAction.correctAmount),
-              child: const Text('Corriger ce montant'),
+              child: Text(strings.correctAmount),
             ),
           if (hasUpcomingDue) ...[
             if (canCorrect) const SizedBox(height: 14),
@@ -432,7 +436,7 @@ class _RecurringChargeDetailPageState extends State<RecurringChargeDetailPage>
                     header: true,
                     headingLevel: 2,
                     child: Text(
-                      paymentRecurrenceLabel,
+                      strings.recurrence,
                       style: HaloTypography.sectionTitle(colors),
                     ),
                   ),
@@ -440,14 +444,14 @@ class _RecurringChargeDetailPageState extends State<RecurringChargeDetailPage>
                   TextButton(
                     style: seriesControlStyle,
                     onPressed: () => _openAction(RecurringAction.changeAmount),
-                    child: const Text('Changer le montant'),
+                    child: Text(strings.changeAmount),
                   ),
                   if (endsOn == null) ...[
                     const SizedBox(height: 14),
                     TextButton(
                       style: paymentActionStyle(context, destructive: true),
                       onPressed: () => _openAction(RecurringAction.end),
-                      child: const Text('Arrêter la récurrence'),
+                      child: Text(strings.stopRecurrence),
                     ),
                   ],
                 ],
@@ -498,7 +502,10 @@ class _DetailContent extends StatelessWidget {
               const SizedBox(width: 10),
               Flexible(
                 child: ShelfAmount(
-                  text: formatPaymentAmount(BigInt.from(expense.amountCents)),
+                  text: formatPaymentAmount(
+                    BigInt.from(expense.amountCents),
+                    Localizations.localeOf(context),
+                  ),
                   style: HaloTypography.detailTotal(
                     context,
                     HaloColors.of(context),

@@ -2,6 +2,8 @@ import 'package:flutter/services.dart'
     show LogicalKeyboardKey, SystemUiOverlayStyle, TextInputFormatter;
 import 'package:material_ui/material_ui.dart';
 
+import '../l10n/l10n.dart';
+
 /// Shelf design tokens from `DESIGN.md` §5.1, resolved from the active
 /// brightness.
 ///
@@ -440,16 +442,10 @@ class HaloScreenTitle extends StatelessWidget {
 /// The bar's minimum height is 54 dp (DESIGN.md §7); the flat `--sky`
 /// top of the scaffold background shows behind it.
 class HaloPageHeader extends StatelessWidget {
-  const HaloPageHeader({
-    super.key,
-    required this.onBack,
-    this.trailingLabel,
-    this.backLabel = 'Retour',
-  });
+  const HaloPageHeader({super.key, required this.onBack, this.trailingLabel});
 
   final VoidCallback? onBack;
   final String? trailingLabel;
-  final String backLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -459,7 +455,7 @@ class HaloPageHeader extends StatelessWidget {
       child: Row(
         children: <Widget>[
           HaloTextButton(
-            label: backLabel,
+            label: context.l10n.back,
             onPressed: onBack,
             leadingIcon: Icons.arrow_back_rounded,
           ),

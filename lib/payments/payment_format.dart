@@ -1,24 +1,7 @@
+import 'dart:ui' show Locale;
+
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:intl/intl.dart';
-
-import 'recurrence.dart';
-
-/// French copy shared by the payment screens.
-const String kPaymentAmountLabel = 'Montant (€)';
-const String kPaymentAmountPlaceholder = '0,00';
-const String kInvalidPaymentNameMessage = 'Indiquez un nom.';
-const String kInvalidPaymentAmountMessage =
-    'Indiquez un montant supérieur à zéro.';
-const String kPaymentTypeLabel = 'Paiement';
-const String kPreorderTypeLabel = 'Précommande';
-const String kSubscriptionTypeLabel = 'Abonnement';
-const String kOneOffRecurrenceLabel = 'Une seule fois';
-const String kOneOffRecurrenceSummaryLabel = 'Ponctuelle';
-
-String formatRecurringCadence(RecurrenceCadence cadence) => switch (cadence) {
-  RecurrenceCadence.monthly => 'Mensuelle',
-  RecurrenceCadence.yearly => 'Annuelle',
-};
 
 const String _narrowNoBreakSpace = '\u202f';
 const String _noBreakSpace = '\u00a0';
@@ -26,43 +9,63 @@ final BigInt _maxSignedInt64 = BigInt.parse('9223372036854775807');
 
 Future<void>? _initialization;
 
-/// Loads the French date symbols used by every formatter here.
+/// Loads the date symbols used by every formatter here, for every locale.
 ///
 /// Call once after Flutter bindings are initialized and before formatting a
 /// date.
 Future<void> initializePaymentDateFormatting() {
-  return _initialization ??= initializeDateFormatting('fr_FR');
+  return _initialization ??= initializeDateFormatting();
 }
 
-/// Formats a month heading such as `Décembre 2026`.
-String formatPaymentMonth(DateTime month) {
-  final formatted = DateFormat('MMMM yyyy', 'fr_FR').format(month);
+/// Formats a month heading such as `Décembre 2026` / `December 2026`.
+String formatPaymentMonth(DateTime month, Locale locale) {
+  final formatted = DateFormat('MMMM yyyy', locale.toString()).format(month);
   return _capitalizeFirst(formatted);
 }
 
-/// Formats a compact row date such as `12 déc.`.
-String formatPaymentShortDate(DateTime date) {
-  return DateFormat('d MMM', 'fr_FR').format(date);
+/// Formats a compact row date such as `12 déc.` / `12 Dec`.
+String formatPaymentShortDate(DateTime date, Locale locale) {
+  return DateFormat('d MMM', locale.toString()).format(date);
 }
 
-String formatPaymentMonthAbbreviation(DateTime date) {
-  return DateFormat('MMM', 'fr_FR').format(date);
+/// Formats a full date such as `12 décembre 2026` / `12 December 2026`.
+String formatPaymentLongDate(DateTime date, Locale locale) {
+  return DateFormat('d MMMM yyyy', locale.toString()).format(date);
 }
 
-/// Formats a full date such as `12 décembre 2026`.
-String formatPaymentLongDate(DateTime date) {
-  return DateFormat('d MMMM yyyy', 'fr_FR').format(date);
+/// Formats a preorder release date such as `samedi 12 décembre` /
+/// `Saturday 12 December`.
+String formatPreorderDate(DateTime date, Locale locale) {
+  return DateFormat('EEEE d MMMM', locale.toString()).format(date);
 }
 
-/// Formats an exact cent amount in euros using French separators.
-String formatPaymentAmount(BigInt cents) {
+/// Formats an exact cent amount in euros for [locale]: `1␣234,56 €` in
+/// French (narrow no-break space grouping, comma decimal, suffix) or
+/// `€1,234.56` in English. The sign, if any, comes before the whole string.
+String formatPaymentAmount(BigInt cents, Locale locale) {
   final negative = cents.isNegative;
   final absolute = cents.abs();
   final wholeEuros = absolute ~/ BigInt.from(100);
   final remainder = (absolute % BigInt.from(100)).toInt();
-  final grouped = _groupThousands(wholeEuros.toString());
   final fraction = remainder.toString().padLeft(2, '0');
-  return '${negative ? '-' : ''}$grouped,$fraction$_noBreakSpace€';
+  final sign = negative ? '-' : '';
+  if (locale.languageCode == 'fr') {
+    final grouped = _groupThousands(wholeEuros.toString(), _narrowNoBreakSpace);
+    return '$sign$grouped,$fraction$_noBreakSpace€';
+  }
+  final grouped = _groupThousands(wholeEuros.toString(), ',');
+  return '$sign€$grouped.$fraction';
+}
+
+/// Formats an exact cent amount for an editable field in [locale], without
+/// grouping or currency: `1234,56` in French, `1234.56` in English.
+String formatEditableAmount(int cents, Locale locale) {
+  final sign = cents.isNegative ? '-' : '';
+  final absolute = cents.abs();
+  final whole = absolute ~/ 100;
+  final fraction = (absolute % 100).toString().padLeft(2, '0');
+  final decimal = locale.languageCode == 'fr' ? ',' : '.';
+  return '$sign$whole$decimal$fraction';
 }
 
 /// Parses a French euro amount into exact cents.
@@ -163,7 +166,7 @@ String? _parseWholeDigits(String text) {
   return groups.join();
 }
 
-String _groupThousands(String digits) {
+String _groupThousands(String digits, String separator) {
   if (digits.length <= 3) {
     return digits;
   }
@@ -171,11 +174,11 @@ String _groupThousands(String digits) {
   final buffer = StringBuffer();
   if (firstGroupLength > 0) {
     buffer.write(digits.substring(0, firstGroupLength));
-    buffer.write(_narrowNoBreakSpace);
+    buffer.write(separator);
   }
   for (var index = firstGroupLength; index < digits.length; index += 3) {
     if (index > firstGroupLength) {
-      buffer.write(_narrowNoBreakSpace);
+      buffer.write(separator);
     }
     buffer.write(digits.substring(index, index + 3));
   }

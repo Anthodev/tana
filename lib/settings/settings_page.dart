@@ -1,8 +1,12 @@
+import 'dart:async' show scheduleMicrotask;
+
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/services.dart' show KeyEvent, LogicalKeyboardKey;
 import 'package:material_ui/material_ui.dart';
 
 import '../halo/halo.dart';
+import '../l10n/app_language.dart';
+import '../l10n/l10n.dart';
 import '../payments/payment_page_parts.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -12,6 +16,8 @@ class SettingsPage extends StatefulWidget {
     required this.onCommit,
     required this.themeMode,
     required this.onThemeCommit,
+    required this.language,
+    required this.onLanguageCommit,
     required this.onOpenSources,
     this.readAddOnLeft,
     this.onAddOnLeftCommit,
@@ -21,6 +27,8 @@ class SettingsPage extends StatefulWidget {
   final Future<void> Function(bool include) onCommit;
   final ValueListenable<ThemeMode> themeMode;
   final Future<void> Function(ThemeMode mode) onThemeCommit;
+  final ValueListenable<AppLanguage> language;
+  final Future<void> Function(AppLanguage language) onLanguageCommit;
   final Future<void> Function() onOpenSources;
   final Future<bool> Function()? readAddOnLeft;
   final Future<void> Function(bool onLeft)? onAddOnLeftCommit;
@@ -29,7 +37,7 @@ class SettingsPage extends StatefulWidget {
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
-enum _Preference { theme, position, preorders }
+enum _Preference { theme, position, preorders, language }
 
 class _SettingsPageState extends State<SettingsPage> {
   late bool _includePreorders = widget.includePreorders;
@@ -44,17 +52,17 @@ class _SettingsPageState extends State<SettingsPage> {
     debugLabel: 'settings-title',
     skipTraversal: true,
   );
-  final _themeOptions = {
-    ThemeMode.system: (
-      'Système',
-      FocusNode(debugLabel: 'settings-theme-system'),
-    ),
-    ThemeMode.light: ('Clair', FocusNode(debugLabel: 'settings-theme-light')),
-    ThemeMode.dark: ('Sombre', FocusNode(debugLabel: 'settings-theme-dark')),
+  final _themeFocus = {
+    for (final mode in ThemeMode.values)
+      mode: FocusNode(debugLabel: 'settings-theme-${mode.name}'),
   };
-  final _positionOptions = {
-    true: ('Gauche', FocusNode(debugLabel: 'settings-add-left')),
-    false: ('Droite', FocusNode(debugLabel: 'settings-add-right')),
+  final _positionFocus = {
+    true: FocusNode(debugLabel: 'settings-add-left'),
+    false: FocusNode(debugLabel: 'settings-add-right'),
+  };
+  final _languageFocus = {
+    for (final language in AppLanguage.values)
+      language: FocusNode(debugLabel: 'settings-language-${language.name}'),
   };
 
   @override
@@ -72,9 +80,10 @@ class _SettingsPageState extends State<SettingsPage> {
   void dispose() {
     _titleFocus.dispose();
     _sourcesFocus.dispose();
-    for (final (_, node) in [
-      ..._themeOptions.values,
-      ..._positionOptions.values,
+    for (final node in [
+      ..._themeFocus.values,
+      ..._positionFocus.values,
+      ..._languageFocus.values,
     ]) {
       node.dispose();
     }
@@ -184,7 +193,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 padding: EdgeInsets.symmetric(horizontal: gutter),
                 child: HaloPageHeader(
                   onBack: _saving ? null : _back,
-                  trailingLabel: 'Préférences',
+                  trailingLabel: context.l10n.preferences,
                 ),
               ),
             ),
@@ -205,6 +214,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _preferences(HaloColors colors) {
+    final strings = context.l10n;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -212,7 +222,7 @@ class _SettingsPageState extends State<SettingsPage> {
           focusNode: _titleFocus,
           child: Semantics(
             header: true,
-            child: const HaloScreenTitle(text: 'Réglages'),
+            child: HaloScreenTitle(text: strings.settings),
           ),
         ),
         const SizedBox(height: 24),
@@ -224,9 +234,16 @@ class _SettingsPageState extends State<SettingsPage> {
             builder: (context, mode, _) => _segment(
               colors,
               _Preference.theme,
-              label: 'Thème',
-              description: 'Suivre le système ou forcer un mode.',
-              options: _themeOptions,
+              label: strings.theme,
+              description: strings.themeDescription,
+              options: {
+                ThemeMode.system: (
+                  strings.system,
+                  _themeFocus[ThemeMode.system]!,
+                ),
+                ThemeMode.light: (strings.light, _themeFocus[ThemeMode.light]!),
+                ThemeMode.dark: (strings.dark, _themeFocus[ThemeMode.dark]!),
+              },
               value: mode,
               commit: widget.onThemeCommit,
             ),
@@ -236,6 +253,34 @@ class _SettingsPageState extends State<SettingsPage> {
           _block(colors, _Preference.position, _position(colors)),
         _block(colors, _Preference.preorders, _buildSwitch(context, colors)),
         _sourcesButton(colors),
+        _block(
+          colors,
+          _Preference.language,
+          ValueListenableBuilder<AppLanguage>(
+            valueListenable: widget.language,
+            builder: (context, language, _) => _segment<AppLanguage>(
+              colors,
+              _Preference.language,
+              label: strings.language,
+              options: {
+                AppLanguage.system: (
+                  strings.system,
+                  _languageFocus[AppLanguage.system]!,
+                ),
+                AppLanguage.fr: (
+                  strings.french,
+                  _languageFocus[AppLanguage.fr]!,
+                ),
+                AppLanguage.en: (
+                  strings.english,
+                  _languageFocus[AppLanguage.en]!,
+                ),
+              },
+              value: language,
+              commit: widget.onLanguageCommit,
+            ),
+          ),
+        ),
       ],
     );
   }
@@ -254,7 +299,7 @@ class _SettingsPageState extends State<SettingsPage> {
         children: [
           child,
           if (_failed == preference)
-            _error(colors, 'Impossible d’enregistrer la préférence.'),
+            _error(colors, context.l10n.preferenceSaveError),
         ],
       ),
     );
@@ -293,7 +338,10 @@ class _SettingsPageState extends State<SettingsPage> {
         child: Row(
           children: [
             Expanded(
-              child: Text('Sources', style: HaloTypography.fieldLabel(colors)),
+              child: Text(
+                context.l10n.sources,
+                style: HaloTypography.fieldLabel(colors),
+              ),
             ),
             ExcludeSemantics(
               child: Icon(
@@ -320,14 +368,18 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _position(HaloColors colors) {
-    const label = 'Position du bouton d’ajout';
+    final strings = context.l10n;
+    final label = strings.addButtonPosition;
     final left = _addOnLeft;
     if (left != null) {
       return _segment(
         colors,
         _Preference.position,
         label: label,
-        options: _positionOptions,
+        options: {
+          true: (strings.left, _positionFocus[true]!),
+          false: (strings.right, _positionFocus[false]!),
+        },
         value: left,
         commit: widget.onAddOnLeftCommit!,
         onCommitted: (value) => _addOnLeft = value,
@@ -338,12 +390,9 @@ class _SettingsPageState extends State<SettingsPage> {
       children: [
         _legend(colors, label),
         if (_readFailed) ...[
-          _error(
-            colors,
-            'Impossible de charger la position du bouton d’ajout.',
-          ),
+          _error(colors, strings.addPositionLoadError),
           HaloTextButton(
-            label: 'Réessayer',
+            label: strings.retry,
             onPressed: () {
               if (_readFailed) _loadPosition();
             },
@@ -354,7 +403,7 @@ class _SettingsPageState extends State<SettingsPage> {
             child: Align(
               alignment: Alignment.centerLeft,
               child: Text(
-                'Chargement…',
+                strings.loading,
                 style: HaloTypography.summaryNote(colors),
               ),
             ),
@@ -382,9 +431,19 @@ class _SettingsPageState extends State<SettingsPage> {
     void select(T? choice) {
       if (choice == null || choice == value) return;
       _savePreference(preference, () async {
-        focusIfActive(choice);
+        final deferred = preference == _Preference.language;
+        if (deferred) {
+          // RadioGroup requests focus on the arrow target after onChanged.
+          // Keep the committed language as the only Tab stop until saved.
+          scheduleMicrotask(() {
+            if (mounted && _saving) focusIfActive(value);
+          });
+        } else {
+          focusIfActive(choice);
+        }
         try {
           await commit(choice);
+          if (mounted && deferred) focusIfActive(choice);
         } catch (_) {
           if (mounted) focusIfActive(value);
           rethrow;
@@ -528,8 +587,8 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _buildSwitch(BuildContext context, HaloColors colors) {
-    const label = 'Inclure les précommandes dans le total';
-    const help = 'Les précommandes restent visibles dans « À recevoir ».';
+    final label = context.l10n.includePreorders;
+    final help = context.l10n.includePreordersHelp;
     final onToggle = _saving ? null : _toggle;
     final duration = MediaQuery.disableAnimationsOf(context)
         ? Duration.zero

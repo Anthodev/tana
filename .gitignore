@@ -8,6 +8,7 @@
 .pub-cache/
 /build/
 /coverage/
+/lib/l10n/generated/
 
 # Local IDE configuration.
 .idea/

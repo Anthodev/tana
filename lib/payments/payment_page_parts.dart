@@ -1,12 +1,20 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../halo/halo.dart';
+import '../l10n/l10n.dart';
 import 'expense_icon.dart';
+import 'recurrence.dart';
 
-const String paymentRecurrenceLabel = 'Récurrence';
-const String paymentDateLabel = 'Date du paiement';
-const String preorderReleaseDateLabel = 'Date de sortie';
-const String firstChargeDateLabel = 'Date du premier prélèvement';
+/// Localized summary label for a recurring cadence (`Mensuelle` /
+/// `Monthly`, `Annuelle` / `Yearly`), distinct from the choice buttons
+/// (`Tous les mois` / `Every month`, `Tous les ans` / `Every year`).
+String formatRecurringCadence(
+  RecurrenceCadence cadence,
+  AppLocalizations strings,
+) => switch (cadence) {
+  RecurrenceCadence.monthly => strings.monthly,
+  RecurrenceCadence.yearly => strings.yearly,
+};
 
 /// Both confirmations keep the safe choice first and the actions visible
 /// independently of the scrollable message (which can include a long name).
@@ -42,13 +50,13 @@ class PaymentDeleteDialog extends StatelessWidget {
             autofocus: true,
             style: paymentActionStyle(context),
             onPressed: () => onResponse(false),
-            child: const Text('Annuler'),
+            child: Text(context.l10n.cancel),
           ),
           const SizedBox(height: 14),
           TextButton(
             style: paymentActionStyle(context, destructive: true),
             onPressed: () => onResponse(true),
-            child: const Text('Supprimer'),
+            child: Text(context.l10n.delete),
           ),
         ],
       ),

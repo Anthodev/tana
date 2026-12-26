@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../halo/halo.dart';
+import '../l10n/l10n.dart';
 import 'expense_icon.dart';
 import 'expense_source.dart';
 import 'payment_page_parts.dart';
@@ -38,6 +39,7 @@ class _SourceChoicesState extends State<SourceChoices> {
     return FutureBuilder<List<ExpenseSource>>(
       future: _sources,
       builder: (context, snapshot) {
+        final strings = context.l10n;
         final loading = snapshot.connectionState != ConnectionState.done;
         final sources = loading || snapshot.hasError
             ? const <ExpenseSource>[]
@@ -45,8 +47,8 @@ class _SourceChoicesState extends State<SourceChoices> {
         final choices = [
           if (widget.onManual case final onManual?)
             PaymentChoice(
-              label: 'Autre',
-              semanticsLabel: 'Autre : saisir un nom manuellement',
+              label: strings.other,
+              semanticsLabel: strings.otherSourceLabel,
               layout: PaymentChoiceLayout.card,
               image: const SizedBox.square(
                 dimension: SourceLogoImage.size,
@@ -80,9 +82,9 @@ class _SourceChoicesState extends State<SourceChoices> {
               ),
             ],
             if (loading)
-              const Padding(
-                padding: EdgeInsets.only(top: 10),
-                child: Text('Chargement des sources…'),
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Text(strings.loadingSources),
               ),
             if (!loading && snapshot.hasError)
               Padding(
@@ -92,12 +94,12 @@ class _SourceChoicesState extends State<SourceChoices> {
                     Semantics(
                       liveRegion: true,
                       child: Text(
-                        'Impossible de charger les sources.',
+                        strings.sourcesLoadError,
                         style: TextStyle(color: HaloColors.of(context).error),
                       ),
                     ),
                     HaloTextButton(
-                      label: 'Réessayer',
+                      label: strings.retry,
                       onPressed: () => setState(() {
                         _sources = widget.store.listSources();
                       }),
@@ -115,7 +117,7 @@ class _SourceChoicesState extends State<SourceChoices> {
     final choice = PaymentChoice(
       label: source.name,
       semanticsLabel: source.isFavorite
-          ? '${source.name}, source favorite'
+          ? context.l10n.favoriteSourceLabel(source.name)
           : null,
       layout: PaymentChoiceLayout.card,
       image: SourceTile.forSource(store: widget.store, source: source),

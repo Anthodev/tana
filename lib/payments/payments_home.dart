@@ -6,6 +6,8 @@ import 'package:intl/intl.dart' show DateFormat;
 import 'package:material_ui/material_ui.dart';
 
 import '../halo/halo.dart';
+import '../l10n/app_language.dart';
+import '../l10n/l10n.dart';
 import 'expense_icon.dart';
 import 'payment.dart';
 import 'payment_format.dart';
@@ -35,6 +37,7 @@ class PaymentsHomePage extends StatefulWidget {
     this.now = DateTime.now,
     required this.onAddPayment,
     required this.onOpenExpense,
+    required this.onLanguageLoaded,
     required this.onThemeLoaded,
     required this.onOpenSettings,
   });
@@ -57,6 +60,8 @@ class PaymentsHomePage extends StatefulWidget {
   )
   onOpenExpense;
 
+  final ValueChanged<AppLanguage> onLanguageLoaded;
+
   /// Reports the persisted theme mode before the Home actions are enabled.
   final ValueChanged<ThemeMode> onThemeLoaded;
 
@@ -75,6 +80,7 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
     with WidgetsBindingObserver {
   PaymentStore? _store;
   bool _opening = true;
+  bool _languageLoaded = false;
   bool _openingFailed = false;
   bool _readingFailed = false;
   bool _loading = true;
@@ -120,12 +126,6 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
     _foreground = _isForeground(WidgetsBinding.instance.lifecycleState);
     _titleFocus.skipTraversal = true;
     WidgetsBinding.instance.addObserver(this);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !_didRequestTitleFocus) {
-        _didRequestTitleFocus = true;
-        _titleFocus.requestFocus();
-      }
-    });
     _openStore();
   }
 
@@ -221,6 +221,8 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
     if (!_opening || _openingFailed || _readingFailed) {
       setState(() {
         _opening = true;
+        _languageLoaded = false;
+        _didRequestTitleFocus = false;
         _openingFailed = false;
         _readingFailed = false;
       });
@@ -229,6 +231,10 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
       final opened = await widget.openStore();
       try {
         if (!mounted) return;
+        final language = await opened.readLanguage();
+        if (!mounted) return;
+        widget.onLanguageLoaded(language);
+        setState(() => _languageLoaded = true);
         final include = await opened.readIncludePreorders();
         if (!mounted) return;
         final themeMode = await opened.readThemeMode();
@@ -557,6 +563,17 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
   @override
   Widget build(BuildContext context) {
     final colors = HaloColors.of(context);
+    if (_opening && !_languageLoaded) {
+      return HaloScaffold(
+        child: ColoredBox(color: colors.paper, child: const SizedBox.expand()),
+      );
+    }
+    if (!_didRequestTitleFocus) {
+      _didRequestTitleFocus = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _titleFocus.requestFocus();
+      });
+    }
     final now = widget.now();
     final month = _displayedMonth();
     final current = _isSameMonth(month, now);
@@ -623,11 +640,13 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
                             placed: _placedDay,
                             onStep: _stepMonth,
                             onOpen: _openDay,
-                            onFold: () => setState(() {
-                              _turn = 0;
-                              _placedDay = null;
-                              _expanded = !_expanded;
-                            }),
+                            onFold: store == null
+                                ? null
+                                : () => setState(() {
+                                    _turn = 0;
+                                    _placedDay = null;
+                                    _expanded = !_expanded;
+                                  }),
                           ),
                         ),
                         _Summary(
@@ -644,11 +663,9 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
                       padding: EdgeInsets.symmetric(horizontal: gutter),
                       child: Column(
                         children: [
-                          const Text(
-                            "Impossible de lire la position du bouton d’ajout.",
-                          ),
+                          Text(context.l10n.addPositionReadError),
                           HaloTextButton(
-                            label: 'Réessayer',
+                            label: context.l10n.retry,
                             onPressed: _refreshSide,
                           ),
                         ],
@@ -665,7 +682,7 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
                             if (data != null) ...[
                               _Entries(
                                 store: store,
-                                section: 'À recevoir',
+                                section: _EntrySection.preorders,
                                 entries: data.preorders,
                                 rowReturn: _rowReturn,
                                 onOpen: (expense, row) =>
@@ -673,7 +690,7 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
                               ),
                               _Entries(
                                 store: store,
-                                section: 'Dépenses',
+                                section: _EntrySection.expenses,
                                 entries: data.expenses,
                                 rowReturn: _rowReturn,
                                 onOpen: (expense, row) =>
@@ -716,7 +733,7 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
                 width: 56,
                 height: 56,
                 child: _ShelfAction(
-                  label: 'Ajouter une dépense',
+                  label: context.l10n.addExpense,
                   circular: true,
                   onTap: _isAdding ? null : (_) => _handleAdd(),
                   child: DecoratedBox(
@@ -762,7 +779,7 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
                           borderRadius: BorderRadius.circular(22),
                         ),
                         child: Text(
-                          'Fiche enregistrée.',
+                          context.l10n.entrySaved,
                           style: TextStyle(color: colors.paper, fontSize: 14),
                         ),
                       ),
@@ -811,7 +828,8 @@ class _Header extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = HaloColors.of(context);
     final compact = MediaQuery.sizeOf(context).width <= 365;
-    final title = formatPaymentMonth(month);
+    final strings = context.l10n;
+    final title = formatPaymentMonth(month, Localizations.localeOf(context));
     final style = HaloTypography.monthTitle(context, colors);
     final split = title.lastIndexOf(' ');
     return FocusTraversalGroup(
@@ -832,7 +850,7 @@ class _Header extends StatelessWidget {
                 children: [
                   _HeaderButton(
                     order: 0,
-                    label: 'Réglages',
+                    label: strings.settings,
                     focusNode: settingsFocus,
                     onTap: onSettings,
                     tooltip: false,
@@ -846,7 +864,7 @@ class _Header extends StatelessWidget {
                       flex: 3,
                       child: _HeaderButton(
                         order: 1,
-                        label: 'Mois en cours',
+                        label: strings.currentMonth,
                         onTap: onReset,
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
@@ -855,7 +873,7 @@ class _Header extends StatelessWidget {
                             const SizedBox(width: 5),
                             Flexible(
                               child: Text(
-                                'Mois en cours',
+                                strings.currentMonth,
                                 style: TextStyle(fontSize: compact ? 12.8 : 14),
                               ),
                             ),
@@ -937,14 +955,14 @@ class _Header extends StatelessWidget {
                   children: [
                     _HeaderButton(
                       order: 3,
-                      label: 'Mois précédent',
+                      label: strings.previousMonth,
                       focusNode: previousFocus,
                       onTap: onPrevious,
                       child: const Icon(Icons.chevron_left_rounded, size: 23),
                     ),
                     _HeaderButton(
                       order: 4,
-                      label: 'Mois suivant',
+                      label: strings.nextMonth,
                       focusNode: nextFocus,
                       onTap: onNext,
                       child: const Icon(Icons.chevron_right_rounded, size: 23),
@@ -1025,7 +1043,11 @@ class _Summary extends StatelessWidget {
     final compact = MediaQuery.sizeOf(context).width <= 365;
     final amount = data == null
         ? null
-        : formatPaymentAmount(data!.totalCents(includePreorders: include));
+        : formatPaymentAmount(
+            data!.totalCents(includePreorders: include),
+            Localizations.localeOf(context),
+          );
+    final strings = context.l10n;
     var style = HaloTypography.monthTotal(context, colors);
     if (amount != null && amount.length > 9) {
       style = style.copyWith(fontSize: compact ? 21 : 24);
@@ -1051,8 +1073,8 @@ class _Summary extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (retry != null) ...[
-            const Text('Impossible de charger les dépenses.'),
-            HaloTextButton(label: 'Réessayer', onPressed: retry),
+            Text(strings.expensesLoadError),
+            HaloTextButton(label: strings.retry, onPressed: retry),
           ] else ...[
             Wrap(
               alignment: WrapAlignment.spaceBetween,
@@ -1060,8 +1082,8 @@ class _Summary extends StatelessWidget {
               spacing: 8,
               children: [
                 Text(
-                  'Total du mois',
-                  semanticsLabel: current ? 'Total du mois en cours' : null,
+                  strings.monthlyTotal,
+                  semanticsLabel: current ? strings.currentMonthTotal : null,
                   style: TextStyle(
                     fontSize: 16,
                     fontWeight: const FontWeight(655),
@@ -1070,7 +1092,10 @@ class _Summary extends StatelessWidget {
                   ),
                 ),
                 if (amount == null)
-                  Text('Chargement…', style: HaloTypography.summaryNote(colors))
+                  Text(
+                    strings.loading,
+                    style: HaloTypography.summaryNote(colors),
+                  )
                 else
                   ShelfAmount(text: amount, style: style),
               ],
@@ -1078,9 +1103,7 @@ class _Summary extends StatelessWidget {
             if (data != null) ...[
               const SizedBox(height: 3),
               Text(
-                include
-                    ? 'Précommandes du mois incluses.'
-                    : 'Précommandes du mois exclues.',
+                include ? strings.preordersIncluded : strings.preordersExcluded,
                 style: HaloTypography.summaryNote(colors),
               ),
             ],

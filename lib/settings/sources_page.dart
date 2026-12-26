@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../halo/halo.dart';
 import '../halo/status_announcement.dart';
+import '../l10n/l10n.dart';
 import '../payments/dashboard_icons.dart';
 import '../payments/expense_icon.dart';
 import '../payments/expense_source.dart';
@@ -71,6 +72,24 @@ class SourcesPage extends StatefulWidget {
   State<SourcesPage> createState() => _SourcesPageState();
 }
 
+enum _SourceNotice {
+  stale,
+  created,
+  logoUpdated,
+  deleted,
+  favoriteAdded,
+  favoriteRemoved;
+
+  String message(AppLocalizations strings) => switch (this) {
+    stale => strings.sourceUnavailable,
+    created => strings.sourceCreated,
+    logoUpdated => strings.logoUpdated,
+    deleted => strings.sourceDeleted,
+    favoriteAdded => strings.favoriteAdded,
+    favoriteRemoved => strings.favoriteRemoved,
+  };
+}
+
 class _SourcesPageState extends State<SourcesPage> {
   final _createFocus = FocusNode(debugLabel: 'sources-create');
   final _retryDeleteFocus = FocusNode(debugLabel: 'sources-retry-delete');
@@ -80,8 +99,8 @@ class _SourcesPageState extends State<SourcesPage> {
   bool _settingFavorite = false;
   int? _failedDeleteId;
   int? _failedFavoriteId;
-  String? _notice;
-  HaloStatusAnnouncement? _confirmation;
+  _SourceNotice? _notice;
+  Key? _confirmationKey;
 
   bool get _isCurrent => mounted && ModalRoute.of(context)?.isCurrent == true;
   bool get _writing => _deleting || _settingFavorite;
@@ -113,16 +132,14 @@ class _SourcesPageState extends State<SourcesPage> {
     });
   }
 
-  void _reloadAfterChange(String notice, {bool stale = false}) {
+  void _reloadAfterChange(_SourceNotice notice) {
     setState(() {
       _deleting = false;
       _settingFavorite = false;
       _failedDeleteId = null;
       _failedFavoriteId = null;
-      _notice = stale ? notice : null;
-      _confirmation = stale
-          ? null
-          : HaloStatusAnnouncement(notice, key: UniqueKey());
+      _notice = notice;
+      _confirmationKey = notice == _SourceNotice.stale ? null : UniqueKey();
       _sources = widget.store.listSources();
     });
     _focusControl(_createFocus);
@@ -147,9 +164,11 @@ class _SourcesPageState extends State<SourcesPage> {
     if (outcome == null) {
       launcher.requestFocus();
     } else if (outcome.stale) {
-      _reloadAfterChange('Cette source n’est plus disponible.', stale: true);
+      _reloadAfterChange(_SourceNotice.stale);
     } else {
-      _reloadAfterChange(source == null ? 'Source créée.' : 'Logo mis à jour.');
+      _reloadAfterChange(
+        source == null ? _SourceNotice.created : _SourceNotice.logoUpdated,
+      );
     }
   }
 
@@ -168,21 +187,21 @@ class _SourcesPageState extends State<SourcesPage> {
               _deleting = true;
               _failedDeleteId = null;
               _notice = null;
-              _confirmation = null;
+              _confirmationKey = null;
             });
           }
           Navigator.of(context).pop(confirmed);
         }
 
         return PaymentDeleteDialog(
-          title: 'Supprimer cette source ?',
+          title: context.l10n.deleteSourceTitle,
           message: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(source.name),
               const SizedBox(height: 8),
-              const Text('Les fiches existantes seront conservées.'),
+              Text(context.l10n.deleteSourceMessage),
             ],
           ),
           onResponse: respond,
@@ -200,7 +219,7 @@ class _SourcesPageState extends State<SourcesPage> {
     }
     if (!mounted) return;
     if (deleted) {
-      _reloadAfterChange('Source supprimée.');
+      _reloadAfterChange(_SourceNotice.deleted);
     } else {
       setState(() {
         _deleting = false;
@@ -220,7 +239,7 @@ class _SourcesPageState extends State<SourcesPage> {
       _settingFavorite = true;
       _failedFavoriteId = null;
       _notice = null;
-      _confirmation = null;
+      _confirmationKey = null;
     });
 
     final bool updated;
@@ -241,11 +260,10 @@ class _SourcesPageState extends State<SourcesPage> {
     if (!mounted) return;
     _reloadAfterChange(
       !updated
-          ? 'Cette source n’est plus disponible.'
+          ? _SourceNotice.stale
           : isFavorite
-          ? 'Source ajoutée aux favoris.'
-          : 'Source retirée des favoris.',
-      stale: !updated,
+          ? _SourceNotice.favoriteAdded
+          : _SourceNotice.favoriteRemoved,
     );
   }
 
@@ -254,18 +272,15 @@ class _SourcesPageState extends State<SourcesPage> {
     AsyncSnapshot<List<ExpenseSource>> snapshot,
   ) {
     if (snapshot.connectionState != ConnectionState.done) {
-      return const _SourceMessage('Chargement des sources…');
+      return _SourceMessage(context.l10n.loadingSources);
     }
     if (snapshot.hasError) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const _SourceMessage(
-            'Impossible de charger les sources.',
-            error: true,
-          ),
+          _SourceMessage(context.l10n.sourcesLoadError, error: true),
           HaloTextButton(
-            label: 'Réessayer',
+            label: context.l10n.retry,
             onPressed: _writing ? null : _retry,
           ),
         ],
@@ -306,22 +321,22 @@ class _SourcesPageState extends State<SourcesPage> {
       );
     }
     if (!hasCustom) {
-      custom.add(const _SourceMessage('Aucune source personnalisée.'));
+      custom.add(_SourceMessage(context.l10n.noCustomSources));
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (favorites.isNotEmpty) ...[
-          _SourcePanel(title: 'Favoris', children: favorites),
+          _SourcePanel(title: context.l10n.favorites, children: favorites),
           if (custom.isNotEmpty || builtIn.isNotEmpty)
             const SizedBox(height: 12),
         ],
         if (custom.isNotEmpty) ...[
-          _SourcePanel(title: 'Mes sources', children: custom),
+          _SourcePanel(title: context.l10n.mySources, children: custom),
           if (builtIn.isNotEmpty) const SizedBox(height: 12),
         ],
         if (builtIn.isNotEmpty)
-          _SourcePanel(title: 'Sources intégrées', children: builtIn),
+          _SourcePanel(title: context.l10n.builtInSources, children: builtIn),
       ],
     );
   }
@@ -332,7 +347,13 @@ class _SourcesPageState extends State<SourcesPage> {
     onPopInvokedWithResult: (didPop, _) {
       if (!didPop) _back();
     },
-    child: Stack(children: [_buildPage(), ?_confirmation]),
+    child: Stack(
+      children: [
+        _buildPage(),
+        if (_confirmationKey case final key?)
+          HaloStatusAnnouncement(_notice!.message(context.l10n), key: key),
+      ],
+    ),
   );
 
   Widget _buildPage() => PaymentPageLayout(
@@ -340,18 +361,21 @@ class _SourcesPageState extends State<SourcesPage> {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const PaymentHeading(eyebrow: 'Préférences', title: 'Sources'),
+        PaymentHeading(
+          eyebrow: context.l10n.preferences,
+          title: context.l10n.sources,
+        ),
         const SizedBox(height: 18),
         HaloPrimaryButton(
           focusNode: _createFocus,
-          label: 'Créer une source',
+          label: context.l10n.createSource,
           expand: true,
           icon: const Icon(Icons.add, size: 20),
           onPressed: _writing ? null : _openEditor,
         ),
-        if (_notice case final notice?) ...[
+        if (_notice == _SourceNotice.stale) ...[
           const SizedBox(height: 8),
-          _SourceMessage(notice),
+          _SourceMessage(context.l10n.sourceUnavailable, error: true),
         ],
         const SizedBox(height: 18),
         FutureBuilder<List<ExpenseSource>>(
@@ -404,8 +428,8 @@ class _SourceRowState extends State<_SourceRow> {
     final source = widget.source;
     final logo = SourceTile.forSource(store: widget.store, source: source);
     final favoriteLabel = source.isFavorite
-        ? 'Retirer ${source.name} des favoris'
-        : 'Ajouter ${source.name} aux favoris';
+        ? context.l10n.removeFavorite(source.name)
+        : context.l10n.addFavorite(source.name);
     final onFavorite = widget.onFavorite;
     final toggleFavorite = onFavorite == null
         ? null
@@ -442,10 +466,9 @@ class _SourceRowState extends State<_SourceRow> {
                               ? null
                               : () => onEdit(_editFocus),
                           child: Semantics(
-                            label:
-                                'Modifier le logo de la source ${source.name}',
+                            label: context.l10n.editSourceLogo(source.name),
                             excludeSemantics: true,
-                            child: const Text('Modifier le logo'),
+                            child: Text(context.l10n.editLogo),
                           ),
                         ),
                         TextButton(
@@ -453,9 +476,9 @@ class _SourceRowState extends State<_SourceRow> {
                           style: _actionStyle(context, destructive: true),
                           onPressed: widget.onDelete,
                           child: Semantics(
-                            label: 'Supprimer la source ${source.name}',
+                            label: context.l10n.deleteSource(source.name),
                             excludeSemantics: true,
-                            child: const Text('Supprimer'),
+                            child: Text(context.l10n.delete),
                           ),
                         ),
                       ],
@@ -499,15 +522,9 @@ class _SourceRowState extends State<_SourceRow> {
         ),
 
         if (widget.favoriteFailed)
-          const _SourceMessage(
-            'Impossible de modifier les favoris.',
-            error: true,
-          ),
+          _SourceMessage(context.l10n.favoritesUpdateError, error: true),
         if (widget.deleteFocus != null)
-          const _SourceMessage(
-            'Impossible de supprimer la source.',
-            error: true,
-          ),
+          _SourceMessage(context.l10n.sourceDeleteError, error: true),
         const SizedBox(height: 12),
         Divider(height: 1, color: colors.line),
       ],
@@ -546,7 +563,7 @@ class _SourceEditorDialogState extends State<_SourceEditorDialog> {
   bool _pickerOpen = false;
   TextEditingValue? _pendingName;
   bool _failed = false;
-  String? _nameError;
+  SourceNameProblem? _nameProblem;
 
   bool get _saving => _pendingName != null;
   bool get _busy => _saving || _pickerOpen;
@@ -616,7 +633,7 @@ class _SourceEditorDialogState extends State<_SourceEditorDialog> {
     setState(() {
       _pendingName = submitted;
       _failed = false;
-      _nameError = null;
+      _nameProblem = null;
     });
     final ExpenseSource? created;
     final bool stale;
@@ -640,10 +657,7 @@ class _SourceEditorDialogState extends State<_SourceEditorDialog> {
       if (!mounted) return;
       setState(() {
         _pendingName = null;
-        _nameError = switch (error.problem) {
-          SourceNameProblem.blank => 'Indiquez un nom.',
-          SourceNameProblem.duplicate => 'Ce nom de source existe déjà.',
-        };
+        _nameProblem = error.problem;
       });
       if (route?.isCurrent == true) _nameFocus.requestFocus();
       return;
@@ -713,7 +727,9 @@ class _SourceEditorDialogState extends State<_SourceEditorDialog> {
       titlePadding: compact ? const EdgeInsets.fromLTRB(20, 8, 20, 0) : null,
       contentPadding: compact ? const EdgeInsets.fromLTRB(20, 4, 20, 0) : null,
       actionsPadding: compact ? const EdgeInsets.fromLTRB(12, 0, 12, 4) : null,
-      title: Text(source == null ? 'Créer une source' : 'Modifier le logo'),
+      title: Text(
+        source == null ? context.l10n.createSource : context.l10n.editLogo,
+      ),
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -723,9 +739,13 @@ class _SourceEditorDialogState extends State<_SourceEditorDialog> {
               autofocus: true,
               readOnly: _busy,
               focusNode: _nameFocus,
-              label: 'Nom',
+              label: context.l10n.name,
               controller: _name,
-              errorText: _nameError,
+              errorText: switch (_nameProblem) {
+                SourceNameProblem.blank => context.l10n.invalidName,
+                SourceNameProblem.duplicate => context.l10n.duplicateSourceName,
+                null => null,
+              },
               textInputAction: TextInputAction.done,
               onEditingComplete: _submit,
               onChanged: (_) {
@@ -734,17 +754,14 @@ class _SourceEditorDialogState extends State<_SourceEditorDialog> {
                   _name.value = pending;
                   return;
                 }
-                if (_nameError != null) setState(() => _nameError = null);
+                if (_nameProblem != null) setState(() => _nameProblem = null);
               },
             )
           else
             Text(source.name),
           const SizedBox(height: 14),
           if (unknown || _logoUnavailable)
-            const _SourceMessage(
-              'Logo indisponible. Choisissez un autre logo ou retirez-le.',
-              error: true,
-            ),
+            _SourceMessage(context.l10n.logoUnavailable, error: true),
           TextButton(
             autofocus: source != null,
             focusNode: _logoFocus,
@@ -756,7 +773,9 @@ class _SourceEditorDialogState extends State<_SourceEditorDialog> {
                 const SizedBox(width: 9),
                 Flexible(
                   child: Text(
-                    draft == null ? 'Choisir un logo' : 'Changer le logo',
+                    draft == null
+                        ? context.l10n.chooseLogo
+                        : context.l10n.changeLogo,
                   ),
                 ),
               ],
@@ -766,14 +785,14 @@ class _SourceEditorDialogState extends State<_SourceEditorDialog> {
             TextButton(
               style: _actionStyle(context, destructive: true),
               onPressed: _busy ? null : _removeLogo,
-              child: const Text('Retirer le logo'),
+              child: Text(context.l10n.removeLogo),
             ),
           if (_failed) ...[
             const SizedBox(height: 8),
             _SourceMessage(
               source == null
-                  ? 'Impossible de créer la source.'
-                  : 'Impossible de modifier le logo.',
+                  ? context.l10n.sourceCreateError
+                  : context.l10n.logoUpdateError,
               error: true,
             ),
           ],
@@ -783,7 +802,7 @@ class _SourceEditorDialogState extends State<_SourceEditorDialog> {
         TextButton(
           style: actionStyle(destructive: true),
           onPressed: _busy ? null : _cancel,
-          child: const Text('Annuler'),
+          child: Text(context.l10n.cancel),
         ),
         Opacity(
           opacity: _canSubmit ? 1 : .46,
@@ -797,7 +816,9 @@ class _SourceEditorDialogState extends State<_SourceEditorDialog> {
               ),
             ),
             onPressed: _canSubmit ? _submit : null,
-            child: Text(source == null ? 'Créer' : 'Enregistrer'),
+            child: Text(
+              source == null ? context.l10n.create : context.l10n.save,
+            ),
           ),
         ),
       ],

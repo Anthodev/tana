@@ -5,6 +5,8 @@ import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tana/halo/halo.dart';
+import 'package:tana/l10n/app_language.dart';
+import 'package:tana/l10n/l10n.dart';
 import 'package:tana/settings/settings_page.dart';
 
 const _position = 'Position du bouton d’ajout';
@@ -18,6 +20,9 @@ Future<void> _openSettings(
 }) async {
   await tester.pumpWidget(
     MaterialApp(
+      locale: const Locale('fr', 'FR'),
+      supportedLocales: supportedAppLocales,
+      localizationsDelegates: appLocalizationsDelegates,
       theme: HaloTheme.light,
       darkTheme: HaloTheme.dark,
       themeMode: mode,
@@ -26,6 +31,8 @@ Future<void> _openSettings(
         onCommit: (_) async {},
         themeMode: AlwaysStoppedAnimation(mode),
         onThemeCommit: (_) async {},
+        language: const AlwaysStoppedAnimation(AppLanguage.fr),
+        onLanguageCommit: (_) async {},
         onOpenSources: () async {},
         readAddOnLeft: read,
         onAddOnLeftCommit: save,

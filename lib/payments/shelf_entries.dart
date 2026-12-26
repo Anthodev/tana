@@ -2,13 +2,27 @@ part of 'payments_home.dart';
 
 bool _preorder(LedgerExpense entry) => entry is Payment && entry.isPreorder;
 
-String _typeOf(LedgerExpense entry) => switch (entry) {
-  Payment(isPreorder: true) => kPreorderTypeLabel,
+enum _EntrySection { preorders, expenses }
+
+enum _EntryType {
+  preorder,
+  subscription,
+  payment;
+
+  String label(AppLocalizations strings) => switch (this) {
+    preorder => strings.preorder,
+    subscription => strings.subscription,
+    payment => strings.payment,
+  };
+}
+
+_EntryType _typeOf(LedgerExpense entry) => switch (entry) {
+  Payment(isPreorder: true) => _EntryType.preorder,
   RecurringOccurrence(
     charge: RecurringCharge(kind: RecurringKind.subscription),
   ) =>
-    kSubscriptionTypeLabel,
-  _ => kPaymentTypeLabel,
+    _EntryType.subscription,
+  _ => _EntryType.payment,
 };
 
 typedef _OpenEntry = void Function(LedgerExpense entry, FocusNode opener);
@@ -57,7 +71,10 @@ class _DayPage extends StatelessWidget {
                           header: true,
                           headingLevel: 1,
                           child: HaloScreenTitle(
-                            text: formatPaymentLongDate(entries.first.date),
+                            text: formatPaymentLongDate(
+                              entries.first.date,
+                              Localizations.localeOf(context),
+                            ),
                           ),
                         ),
                       ),
@@ -86,7 +103,7 @@ class _Entries extends StatelessWidget {
   });
 
   final PaymentStore store;
-  final String? section;
+  final _EntrySection? section;
   final List<LedgerExpense> entries;
   final _OpenEntry onOpen;
   final _RowReturn? rowReturn;
@@ -109,7 +126,9 @@ class _Entries extends StatelessWidget {
                   header: true,
                   headingLevel: 2,
                   child: Text(
-                    section!,
+                    section == _EntrySection.preorders
+                        ? context.l10n.toReceive
+                        : context.l10n.expenses,
                     style: TextStyle(
                       fontSize: 20.5,
                       fontWeight: const FontWeight(690),
@@ -137,9 +156,9 @@ class _Entries extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 14),
             child: Text(
-              section == 'À recevoir'
-                  ? 'Aucune précommande ce mois-ci.'
-                  : 'Aucune ce mois-ci.',
+              section == _EntrySection.preorders
+                  ? context.l10n.noPreorders
+                  : context.l10n.noExpenses,
               style: TextStyle(color: colors.muted, fontSize: 16, height: 1.4),
             ),
           ),
@@ -180,10 +199,13 @@ class _EntryRow extends StatelessWidget {
     final colors = HaloColors.of(context);
     final compact = MediaQuery.sizeOf(context).width <= 365;
     final gap = SizedBox(width: compact ? 7 : 10);
-    final amount = formatPaymentAmount(BigInt.from(entry.amountCents));
-    final date = formatPaymentLongDate(entry.date);
-    final pre = _preorder(entry);
-    final type = _typeOf(entry);
+    final strings = context.l10n;
+    final locale = Localizations.localeOf(context);
+    final amount = formatPaymentAmount(BigInt.from(entry.amountCents), locale);
+    final date = formatPaymentLongDate(entry.date, locale);
+    final kind = _typeOf(entry);
+    final pre = kind == _EntryType.preorder;
+    final type = kind.label(strings);
     final secondary = TextStyle(
       color: colors.muted,
       fontSize: 13,
@@ -192,8 +214,8 @@ class _EntryRow extends StatelessWidget {
     );
     return _ShelfAction(
       label: pre
-          ? 'Sortie le $date, ${entry.name}, $amount'
-          : '$date, ${entry.name}, $type, $amount',
+          ? strings.preorderEntryLabel(date, entry.name, amount)
+          : strings.expenseEntryLabel(date, entry.name, type, amount),
       onTap: onOpen,
       child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: 72),
@@ -235,10 +257,7 @@ class _EntryRow extends StatelessWidget {
                         const SizedBox(height: 2),
                         if (pre)
                           Text(
-                            DateFormat(
-                              'EEEE d MMMM',
-                              'fr_FR',
-                            ).format(entry.date),
+                            formatPreorderDate(entry.date, locale),
                             style: secondary,
                           )
                         else
@@ -246,7 +265,7 @@ class _EntryRow extends StatelessWidget {
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               Text(
-                                formatPaymentShortDate(entry.date),
+                                formatPaymentShortDate(entry.date, locale),
                                 style: secondary,
                               ),
                               Text(' · ', style: secondary),

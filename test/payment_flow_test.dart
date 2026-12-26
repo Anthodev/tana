@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:tana/main.dart';
 import 'package:tana/halo/halo.dart';
+import 'package:tana/l10n/app_language.dart';
 import 'package:tana/payments/dashboard_icons.dart';
 import 'package:tana/payments/expense_icon.dart';
 import 'package:tana/payments/expense_source.dart';
@@ -19,6 +20,10 @@ import 'package:tana/payments/payment_page_parts.dart';
 import 'package:tana/payments/payment_store.dart';
 import 'package:tana/payments/recurrence.dart';
 import 'package:tana/payments/source_logo_catalog.dart';
+
+part 'localized_entries.dart';
+part 'localized_services.dart';
+part 'localized_layout.dart';
 
 const _deleteLabel = 'Supprimer';
 const _deleteTitle = 'Supprimer ce paiement ?';
@@ -29,12 +34,16 @@ Finder get _addButton => find.bySemanticsLabel('Ajouter une dépense');
 
 Finder get _settingsButton => find.bySemanticsLabel('Réglages');
 
-bool _settingsFocused(WidgetTester tester) => tester
-    .widget<TextButton>(
-      find.descendant(of: _settingsButton, matching: find.byType(TextButton)),
-    )
-    .focusNode!
-    .hasPrimaryFocus;
+bool _settingsFocused(WidgetTester tester, [String label = 'Réglages']) =>
+    tester
+        .widget<TextButton>(
+          find.descendant(
+            of: find.bySemanticsLabel(label),
+            matching: find.byType(TextButton),
+          ),
+        )
+        .focusNode!
+        .hasPrimaryFocus;
 
 Finder get _netflixIcon => find.descendant(
   of: find.widgetWithText(PaymentChoice, 'Netflix'),
@@ -129,6 +138,153 @@ void main() {
     sqfliteFfiInit();
     await initializePaymentDateFormatting();
   });
+
+  _localizedEntriesTests();
+  _localizedServicesTests();
+  _localizedLayoutTests();
+
+  for (final (locales, expected, section) in const [
+    (
+      [Locale('de', 'DE'), Locale('en', 'US'), Locale('fr', 'FR')],
+      Locale('en', 'GB'),
+      'Expenses',
+    ),
+    ([Locale('fr', 'CA'), Locale('en', 'GB')], Locale('fr', 'FR'), 'Dépenses'),
+    ([Locale('de', 'DE')], Locale('fr', 'FR'), 'Dépenses'),
+  ]) {
+    _flowTest(
+      'resolves Android preferences $locales to $expected',
+      (app) async {
+        expect(
+          Localizations.localeOf(app.tester.element(find.text(section))),
+          expected,
+        );
+        expect(
+          await app.tester.runAsync(app.store.readLanguage),
+          AppLanguage.system,
+        );
+      },
+      locales: locales,
+      expectedSection: section,
+    );
+  }
+
+  _flowTest(
+    'keeps forced languages across launches and resumes live system changes',
+    (app) async {
+      final tester = app.tester;
+      await app.tap('Réglages');
+      expect(find.bySemanticsLabel('Thème'), findsOneWidget);
+      expect(find.bySemanticsLabel('Langue'), findsOneWidget);
+      expect(_checkedState(tester, 'Système'), CheckedState.isTrue);
+      _expectLanguage(tester, AppLanguage.system);
+
+      await _selectLanguage(app, AppLanguage.en);
+      expect(find.text('Preferences'), findsOneWidget);
+      expect(find.bySemanticsLabel('Language'), findsOneWidget);
+      await app.tap('Back');
+      expect(find.text('December 2026'), findsOneWidget);
+      expect(_settingsFocused(tester, 'Settings'), isTrue);
+      await app.relaunch(expectedSection: 'Expenses');
+      await app.tap('Settings');
+      _expectLanguage(tester, AppLanguage.en);
+
+      await _selectLanguage(app, AppLanguage.fr);
+      expect(find.text('Préférences'), findsOneWidget);
+      tester.platformDispatcher.localesTestValue = const [Locale('en', 'US')];
+      await tester.pumpAndSettle();
+      expect(find.text('Préférences'), findsOneWidget);
+      await app.relaunch();
+      await app.tap('Réglages');
+      _expectLanguage(tester, AppLanguage.fr);
+
+      await _selectLanguage(app, AppLanguage.system);
+      expect(find.text('Preferences'), findsOneWidget);
+      tester.platformDispatcher.localesTestValue = const [Locale('fr', 'CA')];
+      await tester.pumpAndSettle();
+      expect(find.text('Préférences'), findsOneWidget);
+      _expectLanguage(tester, AppLanguage.system);
+      await app.tap('Retour');
+      expect(_settingsFocused(tester), isTrue);
+      expect(find.text('Décembre 2026'), findsOneWidget);
+    },
+  );
+
+  _flowTest(
+    'persists an explicit choice matching the current device language',
+    (app) async {
+      await app.tap('Réglages');
+      await _selectLanguage(app, AppLanguage.fr);
+      app.tester.platformDispatcher.localesTestValue = const [Locale('en')];
+      await app.relaunch();
+      await app.tap('Réglages');
+      _expectLanguage(app.tester, AppLanguage.fr);
+    },
+  );
+
+  _flowTest(
+    'language stays committed during a blocked write, failure and retry',
+    (app) async {
+      final tester = app.tester;
+      const message = 'Could not save this preference.';
+      await app.tap('Réglages');
+      await _selectLanguage(app, AppLanguage.en);
+      final english = find.text('English');
+      bool focused() => Focus.of(tester.element(english)).hasPrimaryFocus;
+      for (var tab = 0; tab < 10 && !focused(); tab++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+      }
+      expect(focused(), isTrue);
+      await app.execute('''
+      CREATE TRIGGER reject_test_language BEFORE INSERT ON language_preferences
+      BEGIN SELECT RAISE(ABORT, 'test rejection'); END
+    ''');
+      await app.whileWritesBlocked(() async {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pump();
+        expect(_languageChoice(AppLanguage.system).hitTestable(), findsNothing);
+        expect(await tester.binding.handlePopRoute(), isTrue);
+        await tester.pumpAndSettle();
+        expect(find.text('Preferences'), findsOneWidget);
+        _expectLanguage(tester, AppLanguage.en);
+        expect(find.text(message), findsNothing);
+      });
+      final error = find.text(message);
+      await app.waitFor(error);
+      await tester.pumpAndSettle();
+      expect(tester.getSemantics(error).flagsCollection.isLiveRegion, isTrue);
+      expect(
+        tester.getTopLeft(error).dy,
+        greaterThan(tester.getBottomLeft(english).dy),
+      );
+      expect(focused(), isTrue);
+      _expectLanguage(tester, AppLanguage.en);
+      expect(await tester.runAsync(app.store.readLanguage), AppLanguage.en);
+
+      await app.whileWritesBlocked(() async {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pump();
+        expect(error, findsNothing);
+        expect(focused(), isTrue);
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+        expect(_languageGroupFocused(tester), isFalse);
+      });
+      await app.waitFor(error);
+      await tester.pumpAndSettle();
+      expect(_languageGroupFocused(tester), isFalse);
+      await app.execute('DROP TRIGGER reject_test_language');
+      await _selectLanguage(app, AppLanguage.fr);
+      expect(error, findsNothing);
+      expect(find.text('Préférences'), findsOneWidget);
+      await app.relaunch();
+      await app.tap('Réglages');
+      _expectLanguage(tester, AppLanguage.fr);
+    },
+  );
 
   _flowTest('records a payment, preserves draft on Back, and reopens detail', (
     app,
@@ -289,13 +445,13 @@ void main() {
     await app.tap('Précommande');
     await app.enter('   ');
     await app.submitField();
-    expect(find.text(kInvalidPaymentNameMessage), findsOneWidget);
+    expect(find.text('Indiquez un nom.'), findsOneWidget);
     await app.enter('Figurine');
     await app.tap('Suivant');
     expect(app.input.controller.text, '17');
     await app.enter('0');
     await app.submitField();
-    expect(find.text(kInvalidPaymentAmountMessage), findsOneWidget);
+    expect(find.text('Indiquez un montant supérieur à zéro.'), findsOneWidget);
     await app.enter('17');
     await app.tap('Suivant');
     expect(find.text('Tous les mois'), findsNothing);
@@ -803,15 +959,15 @@ void main() {
     const save = 'Enregistrer les modifications';
     await app.tap(save);
     expect(find.text(editTitle), findsOneWidget);
-    expect(find.text(kInvalidPaymentNameMessage), findsOneWidget);
-    expect(find.text(kInvalidPaymentAmountMessage), findsOneWidget);
+    expect(find.text('Indiquez un nom.'), findsOneWidget);
+    expect(find.text('Indiquez un montant supérieur à zéro.'), findsOneWidget);
     await tester.enterText(app.editName, 'Brouillon');
     await tester.pumpAndSettle();
-    expect(find.text(kInvalidPaymentNameMessage), findsNothing);
-    expect(find.text(kInvalidPaymentAmountMessage), findsOneWidget);
+    expect(find.text('Indiquez un nom.'), findsNothing);
+    expect(find.text('Indiquez un montant supérieur à zéro.'), findsOneWidget);
     await tester.enterText(app.editAmount, '80');
     await tester.pumpAndSettle();
-    expect(find.text(kInvalidPaymentAmountMessage), findsNothing);
+    expect(find.text('Indiquez un montant supérieur à zéro.'), findsNothing);
     await app.tap('Retour');
     app.expectDetail('Café', '12,50\u00a0€', '12 décembre 2026');
     expect(Focus.of(tester.element(find.text('Café'))).hasPrimaryFocus, isTrue);
@@ -1113,12 +1269,12 @@ void main() {
       expect(launcherFocused(chooseSource), isTrue);
 
       await app.tap('Suivant');
-      expect(find.text(kInvalidPaymentNameMessage), findsOneWidget);
+      expect(find.text('Indiquez un nom.'), findsOneWidget);
       await app.tap(chooseSource);
       await app.waitFor(find.text('Fnac'));
       await app.tap('Fnac');
       expect(app.input.controller.text, 'Fnac');
-      expect(find.text(kInvalidPaymentNameMessage), findsNothing);
+      expect(find.text('Indiquez un nom.'), findsNothing);
       expect(launcherFocused('Source : Fnac'), isTrue);
 
       await app.tap('Source : Fnac');
@@ -3743,7 +3899,8 @@ void main() {
     setBrightness(Brightness.light);
     await expectPaper(HaloColors.light.paper);
 
-    await app.tap('Système');
+    await tester.tap(_themeChoice(ThemeMode.system));
+    await tester.pumpAndSettle();
     expect(_checkedState(tester, 'Système'), CheckedState.isTrue);
     expect(_visiblePaper(tester), HaloColors.light.paper);
     await _waitForThemeCommit(app, ThemeMode.system);
@@ -3893,8 +4050,45 @@ Finder _themeChoice(ThemeMode mode) => find.byWidgetPredicate(
   (widget) => widget is RawRadio<ThemeMode> && widget.value == mode,
 );
 
-CheckedState _checkedState(WidgetTester tester, String label) =>
-    tester.getSemantics(find.bySemanticsLabel(label)).flagsCollection.isChecked;
+CheckedState _checkedState(WidgetTester tester, String label) => tester
+    .getSemantics(
+      find.descendant(
+        of: find.byType(RawRadio<ThemeMode>),
+        matching: find.text(label),
+      ),
+    )
+    .flagsCollection
+    .isChecked;
+
+Finder _languageChoice(AppLanguage language) => find.byWidgetPredicate(
+  (widget) => widget is RawRadio<AppLanguage> && widget.value == language,
+);
+
+bool _languageGroupFocused(WidgetTester tester) => tester
+    .widgetList<RawRadio<AppLanguage>>(find.byType(RawRadio<AppLanguage>))
+    .any((radio) => radio.focusNode.hasPrimaryFocus);
+
+void _expectLanguage(WidgetTester tester, AppLanguage language) {
+  final label = find.descendant(
+    of: _languageChoice(language),
+    matching: find.byType(Text),
+  );
+  expect(
+    tester.getSemantics(label).flagsCollection.isChecked,
+    CheckedState.isTrue,
+  );
+}
+
+Future<void> _selectLanguage(_Flow app, AppLanguage language) async {
+  final radio = _languageChoice(language);
+  await app.tester.ensureVisible(radio);
+  await app.tester.tap(radio);
+  await app.tester.pump();
+  await app.waitFor(radio.hitTestable());
+  await app.tester.pumpAndSettle();
+  _expectLanguage(app.tester, language);
+  expect(await app.tester.runAsync(app.store.readLanguage), language);
+}
 
 Color _visiblePaper(WidgetTester tester) {
   final scaffolds = tester.widgetList<Scaffold>(find.byType(Scaffold));
@@ -4193,6 +4387,8 @@ void _flowTest(
   String description,
   Future<void> Function(_Flow app) body, {
   Brightness brightness = Brightness.light,
+  List<Locale> locales = const [Locale('fr', 'FR')],
+  String expectedSection = 'Dépenses',
   DateTime Function()? initialNow,
   Future<void> Function(PaymentStore)? seed,
   Widget Function(Widget child)? wrap,
@@ -4202,6 +4398,8 @@ void _flowTest(
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(390, 844);
     tester.platformDispatcher.platformBrightnessTestValue = brightness;
+    tester.platformDispatcher.localesTestValue = locales;
+    addTearDown(tester.platformDispatcher.clearLocalesTestValue);
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetViewInsets);
@@ -4231,7 +4429,7 @@ void _flowTest(
     }))!;
     try {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await app.launch();
+      await app.launch(expectedSection: expectedSection);
       await body(app);
     } finally {
       // Cancel MainApp's pending month-boundary timer before tearing down the DB.
@@ -4273,18 +4471,18 @@ class _Flow {
     matching: _entry,
   );
 
-  Future<void> launch() async {
+  Future<void> launch({String expectedSection = 'Dépenses'}) async {
     final root = MainApp(
       openStore: () async => store,
       now: () => now,
       dashboardIconsClient: dashboardIconsClient,
     );
     await tester.pumpWidget(wrap?.call(root) ?? root);
-    await waitFor(find.text('Dépenses'));
+    await waitFor(find.text(expectedSection));
     await tester.pumpAndSettle();
   }
 
-  Future<void> relaunch() async {
+  Future<void> relaunch({String expectedSection = 'Dépenses'}) async {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
     store = (await tester.runAsync(
@@ -4294,7 +4492,7 @@ class _Flow {
         now: () => now,
       ),
     ))!;
-    await launch();
+    await launch(expectedSection: expectedSection);
   }
 
   Future<void> waitFor(Finder finder) async {
@@ -4330,6 +4528,7 @@ class _Flow {
     final finder = switch (label) {
       'Ajouter une dépense' => _addButton,
       'Réglages' => _settingsButton,
+      'Settings' || 'Add an expense' => find.bySemanticsLabel(label),
       _ => find.text(label),
     };
     await tester.ensureVisible(finder);

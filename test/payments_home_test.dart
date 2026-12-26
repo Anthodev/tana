@@ -11,6 +11,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:tana/halo/halo.dart';
+import 'package:tana/l10n/app_language.dart';
+import 'package:tana/l10n/l10n.dart';
 import 'package:tana/main.dart';
 import 'package:tana/payments/payment.dart';
 import 'package:tana/payments/payment_format.dart';
@@ -21,6 +23,13 @@ import 'package:tana/payments/source_logo_catalog.dart';
 import 'package:tana/settings/settings_page.dart';
 import 'package:tana/settings/source_logo_picker_page.dart';
 import 'package:tana/settings/sources_page.dart';
+
+const _fr = Locale('fr', 'FR');
+
+void _systemLocale(WidgetTester tester, Locale locale) {
+  tester.platformDispatcher.localesTestValue = [locale];
+  addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+}
 
 /// The Home month controls are `material_ui` [Tooltip]s with their semantics
 /// excluded, so `find.byTooltip` (which reads the framework tooltip) misses
@@ -126,8 +135,8 @@ void main() {
   }) {
     return MaterialApp(
       locale: const Locale('fr', 'FR'),
-      supportedLocales: const <Locale>[Locale('fr', 'FR')],
-      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      supportedLocales: supportedAppLocales,
+      localizationsDelegates: appLocalizationsDelegates,
       theme: HaloTheme.light,
       darkTheme: HaloTheme.dark,
       themeMode: themeMode,
@@ -145,6 +154,7 @@ void main() {
           onAddPayment: onAddPayment ?? (_) async => null,
           onOpenExpense: onOpenExpense ?? (_, _, _) async {},
           onThemeLoaded: (_) {},
+          onLanguageLoaded: (_) {},
           onOpenSettings: (openedStore, include, commit) =>
               Navigator.of(context).push<void>(
                 MaterialPageRoute<void>(
@@ -153,6 +163,8 @@ void main() {
                     themeMode: AlwaysStoppedAnimation<ThemeMode>(themeMode),
                     onCommit: commit,
                     onThemeCommit: openedStore.setThemeMode,
+                    language: const AlwaysStoppedAnimation(AppLanguage.fr),
+                    onLanguageCommit: openedStore.setLanguage,
                     readAddOnLeft: openedStore.readAddOnLeft,
                     onAddOnLeftCommit: openedStore.setAddOnLeft,
                     onOpenSources: () => Navigator.of(context).push<void>(
@@ -375,6 +387,7 @@ void main() {
         firstChargeOn: DateTime(2026, 12, 13),
       );
     });
+    _systemLocale(tester, _fr);
     await tester.pumpWidget(
       MainApp(openStore: () async => store!, now: () => DateTime(2026, 12, 12)),
     );
@@ -470,7 +483,7 @@ void main() {
         ),
       );
       await pumpUntilIdle(tester);
-      final amount = formatPaymentAmount(BigInt.from(cents) * BigInt.two);
+      final amount = formatPaymentAmount(BigInt.from(cents) * BigInt.two, _fr);
       expect(find.bySemanticsLabel(amount), findsOneWidget);
       expect(tester.getSize(find.text(amount)).height, greaterThan(40));
       expect(tester.getSize(find.text(amount)).width, lessThanOrEqualTo(288));
@@ -1021,6 +1034,9 @@ void main() {
       buildApp(openStore: () async => store!, now: () => now),
     );
     await pumpUntilCaptures(tester, gate, 1);
+    // The capture landed after the gate's last frame; one more pump lifts
+    // the blank language-loading gate and shows the pending month.
+    await tester.pump();
     expect(find.text('Décembre 2026'), findsOneWidget);
     expect(find.bySemanticsLabel('Ajouter une dépense'), findsNothing);
 
@@ -1056,15 +1072,18 @@ void main() {
     );
     await tester.pump();
 
+    // Backgrounded before the store opens: the blank language-loading gate
+    // shows neither month while paused, and no frame rolls the month over.
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
     opener.complete(store);
     await pumpUntilIdle(tester);
-    expect(find.text('Décembre 2026'), findsOneWidget);
+    expect(find.text('Décembre 2026'), findsNothing);
+    expect(find.bySemanticsLabel('Ajouter une dépense'), findsNothing);
 
     now = DateTime(2027, 1, 1, 0, 0, 5);
     await tester.pump(const Duration(seconds: 10));
     await pumpUntilIdle(tester);
-    expect(find.text('Décembre 2026'), findsOneWidget);
+    expect(find.text('Décembre 2026'), findsNothing);
     expect(find.text('Janvier 2027'), findsNothing);
 
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
@@ -1547,7 +1566,7 @@ void main() {
     await pumpUntilIdle(tester);
 
     expect(
-      find.bySemanticsLabel(formatPaymentMonth(DateTime(1, 1))),
+      find.bySemanticsLabel(formatPaymentMonth(DateTime(1, 1), _fr)),
       findsOneWidget,
     );
     expect(
@@ -1582,7 +1601,7 @@ void main() {
     await pumpUntilIdle(tester);
 
     expect(
-      find.bySemanticsLabel(formatPaymentMonth(DateTime(9999, 12))),
+      find.bySemanticsLabel(formatPaymentMonth(DateTime(9999, 12), _fr)),
       findsOneWidget,
     );
     expect(
@@ -1821,73 +1840,116 @@ void main() {
     );
   }
 
-  for (final unmount in <bool>[false, true]) {
-    testWidgets(
-      unmount
-          ? 'closes the connection if Home unmounts while reading preferences'
-          : 'closes a preference-read failure and retries with a new connection',
-      (tester) async {
-        await openTestStore(tester);
-        final path = '${tempDirectory!.path}/tana.db';
-        await tester.runAsync(() async {
-          await store!.setIncludePreorders(false);
-          await store!.close();
-          store = null;
-        });
-        final preferences = _PreferenceGate()..read = Completer<void>();
-        final factory = _GatedDatabaseFactory(
-          databaseFactoryFfiNoIsolate,
-          _ReadGate(),
-          preferences: preferences,
-        );
-        final pending = preferences.read!;
-        await tester.runAsync(() async {
-          store = await PaymentStore.open(factory: factory, path: path);
-        });
-        await tester.pumpWidget(
-          buildApp(
-            openStore: () async => store!,
-            now: () => DateTime(2026, 12, 12),
-          ),
-        );
-        await pumpUntilIdle(tester);
-        expect(preferences.reads, 1);
-        final unadopted = factory.lastOpened;
-        expect(unadopted.isOpen, isTrue);
-        expect(find.text(includedNote), findsNothing);
-        expect(find.text(excludedNote), findsNothing);
-        await tester.tap(settings);
-        await tester.pump();
-        expect(find.byType(SettingsPage), findsNothing);
-
-        if (unmount) {
-          await disposeApp(tester);
-          pending.complete();
-          await pumpUntilIdle(tester);
-          expect(unadopted.isOpen, isFalse);
-        } else {
-          pending.completeError(StateError('preference unavailable'));
-          await pumpUntilIdle(tester);
-          expect(unadopted.isOpen, isFalse);
-          expect(
-            find.text('Impossible de charger les dépenses.'),
-            findsOneWidget,
+  for (final language in [true, false]) {
+    final stage = language ? 'language' : 'ledger preferences';
+    for (final unmount in [false, true]) {
+      testWidgets(
+        unmount
+            ? 'closes the connection if Home unmounts while reading $stage'
+            : 'closes a failed $stage read and retries with a new connection',
+        (tester) async {
+          await openTestStore(tester);
+          final path = '${tempDirectory!.path}/tana.db';
+          await tester.runAsync(() async {
+            await store!.setIncludePreorders(false);
+            await store!.setLanguage(AppLanguage.fr);
+            await store!.close();
+            store = null;
+          });
+          _systemLocale(tester, const Locale('en', 'US'));
+          final pending = Completer<void>();
+          final preferences = _PreferenceGate();
+          if (language) {
+            preferences.languageRead = pending;
+          } else {
+            preferences.read = pending;
+          }
+          final factory = _GatedDatabaseFactory(
+            databaseFactoryFfiNoIsolate,
+            _ReadGate(),
+            preferences: preferences,
           );
-          expect(find.text(includedNote), findsNothing);
-
-          preferences.read = null;
           await tester.runAsync(() async {
             store = await PaymentStore.open(factory: factory, path: path);
           });
-          await tester.tap(find.text('Réessayer'));
+          await tester.pumpWidget(
+            MainApp(
+              openStore: () async => store!,
+              now: () => DateTime(2026, 12, 12),
+            ),
+          );
           await pumpUntilIdle(tester);
-          expect(preferences.reads, 2);
-          expect(find.text(excludedNote), findsOneWidget);
-          expect(find.bySemanticsLabel('Ajouter une dépense'), findsOneWidget);
-          await disposeApp(tester);
-        }
-      },
-    );
+          expect(preferences.languageReads, 1);
+          expect(preferences.reads, language ? 0 : 1);
+          final unadopted = factory.lastOpened;
+          expect(unadopted.isOpen, isTrue);
+          expect(find.text(includedNote), findsNothing);
+          expect(find.text(excludedNote), findsNothing);
+          void expectBlankHome() {
+            expect(find.byType(Text), findsNothing);
+            for (final label in [
+              'Settings',
+              'Réglages',
+              'Add an expense',
+              'Ajouter une dépense',
+            ]) {
+              expect(find.bySemanticsLabel(label), findsNothing);
+            }
+          }
+
+          final fold = find.widgetWithText(TextButton, 'Voir tout le mois');
+          if (language) {
+            expectBlankHome();
+          } else {
+            expect(tester.widget<TextButton>(fold).onPressed, isNull);
+            await tester.tap(settings);
+            await tester.pump();
+            expect(find.byType(SettingsPage), findsNothing);
+          }
+
+          if (unmount) {
+            await disposeApp(tester);
+            pending.complete();
+            await pumpUntilIdle(tester);
+            expect(unadopted.isOpen, isFalse);
+          } else {
+            pending.completeError(StateError('preference unavailable'));
+            await pumpUntilIdle(tester);
+            expect(unadopted.isOpen, isFalse);
+            expect(
+              find.text(
+                language
+                    ? 'Could not load expenses.'
+                    : 'Impossible de charger les dépenses.',
+              ),
+              findsOneWidget,
+            );
+            expect(find.text(includedNote), findsNothing);
+
+            final retryLanguage = Completer<void>();
+            preferences.languageRead = retryLanguage;
+            preferences.read = null;
+            await tester.runAsync(() async {
+              store = await PaymentStore.open(factory: factory, path: path);
+            });
+            await tester.tap(find.text(language ? 'Retry' : 'Réessayer'));
+            await pumpUntilIdle(tester);
+            expect(preferences.languageReads, 2);
+            expectBlankHome();
+            retryLanguage.complete();
+            await pumpUntilIdle(tester);
+            expect(preferences.reads, language ? 1 : 2);
+            expect(tester.widget<TextButton>(fold).onPressed, isNotNull);
+            expect(find.text(excludedNote), findsOneWidget);
+            expect(
+              find.bySemanticsLabel('Ajouter une dépense'),
+              findsOneWidget,
+            );
+            await disposeApp(tester);
+          }
+        },
+      );
+    }
   }
 
   testWidgets('a pending setting blocks Back and repeat taps, then retries', (
@@ -2332,6 +2394,9 @@ void main() {
     });
     await tester.pumpWidget(
       MaterialApp(
+        locale: const Locale('fr', 'FR'),
+        supportedLocales: supportedAppLocales,
+        localizationsDelegates: appLocalizationsDelegates,
         theme: HaloTheme.light,
         home: SourcesPage(store: store!),
         builder: (context, child) => _withLogoAssets(child!),
@@ -2450,6 +2515,9 @@ void main() {
     await openTestStore(tester);
     await tester.pumpWidget(
       MaterialApp(
+        locale: const Locale('fr', 'FR'),
+        supportedLocales: supportedAppLocales,
+        localizationsDelegates: appLocalizationsDelegates,
         theme: HaloTheme.dark,
         home: SourcesPage(store: store!),
         builder: (context, child) => _withLogoAssets(child!),
@@ -2542,7 +2610,7 @@ void main() {
             BigInt.zero,
             (sum, payment) => sum + BigInt.from(payment.amountCents),
           );
-          final totalText = find.text(formatPaymentAmount(total));
+          final totalText = find.text(formatPaymentAmount(total, _fr));
           expect(totalText, count == 1 ? findsNWidgets(2) : findsOneWidget);
           if (size.height == 844) {
             for (final control in [
@@ -2579,7 +2647,10 @@ void main() {
             expect(rect.left, greaterThanOrEqualTo(0));
             expect(rect.right, lessThanOrEqualTo(size.width));
             expect(rect.height, greaterThanOrEqualTo(44));
-            final amount = formatPaymentAmount(BigInt.from(entry.amountCents));
+            final amount = formatPaymentAmount(
+              BigInt.from(entry.amountCents),
+              _fr,
+            );
             final name = find.text(entry.name);
             if (count == 6) {
               expect(tester.getSize(name).height, greaterThan(20));
@@ -2598,8 +2669,8 @@ void main() {
             await tester.pumpAndSettle();
             expect(name.hitTestable(), findsOneWidget);
             final label = find.bySemanticsLabel(
-              'Sortie le ${formatPaymentLongDate(last.date)}, ${last.name}, '
-              '${formatPaymentAmount(BigInt.from(last.amountCents))}',
+              'Sortie le ${formatPaymentLongDate(last.date, _fr)}, ${last.name}, '
+              '${formatPaymentAmount(BigInt.from(last.amountCents), _fr)}',
             );
             expect(label, findsOneWidget);
             expect(
@@ -2716,6 +2787,9 @@ void main() {
     var taps = 0;
     await tester.pumpWidget(
       MaterialApp(
+        locale: const Locale('fr', 'FR'),
+        supportedLocales: supportedAppLocales,
+        localizationsDelegates: appLocalizationsDelegates,
         theme: HaloTheme.light,
         home: Scaffold(
           body: Center(
@@ -3006,13 +3080,13 @@ void main() {
   };
 
   CheckedState checkedTheme(WidgetTester tester, ThemeMode mode) => tester
-      .getSemantics(find.bySemanticsLabel(themeLabel(mode)))
+      .getSemantics(themeRadio(mode))
       .getSemanticsData()
       .flagsCollection
       .isChecked;
 
   bool themeSaveSettled(WidgetTester tester, ThemeMode mode) {
-    final radio = find.bySemanticsLabel(themeLabel(mode));
+    final radio = themeRadio(mode);
     if (radio.evaluate().isEmpty) return false;
     final data = tester.getSemantics(radio).getSemanticsData();
     return data.hasAction(SemanticsAction.tap) &&
@@ -3053,6 +3127,7 @@ void main() {
             mode == ThemeMode.dark ? Brightness.light : Brightness.dark;
         addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
 
+        _systemLocale(tester, _fr);
         await tester.pumpWidget(
           MainApp(
             openStore: () async => store!,
@@ -3091,7 +3166,11 @@ void main() {
         );
         final checked = <ThemeMode>[];
         for (final choice in ThemeMode.values) {
-          expect(find.text(themeLabel(choice)), findsOneWidget);
+          final label = find.descendant(
+            of: themeRadio(choice),
+            matching: find.text(themeLabel(choice)),
+          );
+          expect(label, findsOneWidget);
           expect(themeRadio(choice), findsOneWidget);
           await tester.ensureVisible(themeRadio(choice));
           expect(themeRadio(choice).hitTestable(), findsOneWidget);
@@ -3104,9 +3183,7 @@ void main() {
             greaterThanOrEqualTo(44),
           );
           expect(
-            tester
-                .renderObject<RenderParagraph>(find.text(themeLabel(choice)))
-                .didExceedMaxLines,
+            tester.renderObject<RenderParagraph>(label).didExceedMaxLines,
             isFalse,
           );
           if (checkedTheme(tester, choice) == CheckedState.isTrue) {
@@ -3264,6 +3341,14 @@ class _ReadGate {
 }
 
 class _PreferenceGate {
+  Completer<void>? languageRead;
+  int languageReads = 0;
+
+  Future<void> beforeLanguageRead() async {
+    languageReads++;
+    await languageRead?.future;
+  }
+
   Completer<void>? read;
   Completer<void>? write;
   int reads = 0;
@@ -3447,7 +3532,9 @@ class _GatedDatabase implements Database {
     int? limit,
     int? offset,
   }) async {
-    if (table == 'ledger_preferences') {
+    if (table == 'language_preferences') {
+      await _preferences?.beforeLanguageRead();
+    } else if (table == 'ledger_preferences') {
       await _preferences?.beforeRead();
     }
     return _inner.query(

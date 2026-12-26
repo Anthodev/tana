@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../halo/halo.dart';
+import '../l10n/l10n.dart';
 import 'payment.dart';
 import 'payment_format.dart';
 import 'payment_page_parts.dart';
@@ -24,26 +25,33 @@ class EditPaymentPage extends StatefulWidget {
 
 class _EditPaymentPageState extends State<EditPaymentPage> {
   late final TextEditingController _nameInput;
-  late final TextEditingController _amountInput;
+  final _amountInput = TextEditingController();
   late DateTime _date;
-  String? _nameError;
-  String? _amountError;
+  bool _amountEdited = false;
+  bool _invalidName = false;
+  bool _invalidAmount = false;
 
   bool _saving = false;
   bool _saveFailed = false;
-
-  String get _typeLabel =>
-      widget.payment.isPreorder ? kPreorderTypeLabel : kPaymentTypeLabel;
 
   @override
   void initState() {
     super.initState();
     final payment = widget.payment;
-    final cents = payment.amountCents;
-    final centimes = (cents % 100).toString().padLeft(2, '0');
     _nameInput = TextEditingController(text: payment.name);
-    _amountInput = TextEditingController(text: '${cents ~/ 100},$centimes');
     _date = payment.date;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final value = _amountInput.value;
+    if (_amountEdited || !value.composing.isCollapsed) return;
+    final text = formatEditableAmount(
+      widget.payment.amountCents,
+      Localizations.localeOf(context),
+    );
+    if (text != value.text) _amountInput.value = value.copyWith(text: text);
   }
 
   @override
@@ -74,9 +82,9 @@ class _EditPaymentPageState extends State<EditPaymentPage> {
     final amountCents = parsePaymentAmount(_amountInput.text);
     setState(() {
       _saveFailed = false;
-      _nameError = name.isEmpty ? kInvalidPaymentNameMessage : null;
+      _invalidName = name.isEmpty;
       _saving = name.isNotEmpty && amountCents != null;
-      _amountError = amountCents == null ? kInvalidPaymentAmountMessage : null;
+      _invalidAmount = amountCents == null;
     });
     if (name.isEmpty || amountCents == null) return;
     FocusScope.of(context).unfocus();
@@ -110,83 +118,90 @@ class _EditPaymentPageState extends State<EditPaymentPage> {
     child: _buildForm(context),
   );
 
-  Widget _buildForm(BuildContext context) => PaymentPageLayout(
-    onBack: _saving ? null : _back,
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        PaymentHeading(eyebrow: _typeLabel, title: 'Modifier la fiche'),
-        const SizedBox(height: 17),
-        ExcludeFocus(
-          excluding: _saving,
-          child: IgnorePointer(
-            ignoring: _saving,
-            child: Column(
-              children: [
-                HaloTextField(
-                  label: 'Nom',
-                  controller: _nameInput,
-                  textInputAction: TextInputAction.next,
-                  errorText: _nameError,
-                  onChanged: (_) {
-                    if (_nameError != null) setState(() => _nameError = null);
-                  },
-                ),
-                const SizedBox(height: 14),
-                HaloTextField(
-                  label: kPaymentAmountLabel,
-                  controller: _amountInput,
-                  hintText: kPaymentAmountPlaceholder,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
+  Widget _buildForm(BuildContext context) {
+    final strings = context.l10n;
+    final typeLabel = widget.payment.isPreorder
+        ? strings.preorder
+        : strings.payment;
+    return PaymentPageLayout(
+      onBack: _saving ? null : _back,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          PaymentHeading(eyebrow: typeLabel, title: strings.editEntry),
+          const SizedBox(height: 17),
+          ExcludeFocus(
+            excluding: _saving,
+            child: IgnorePointer(
+              ignoring: _saving,
+              child: Column(
+                children: [
+                  HaloTextField(
+                    label: strings.name,
+                    controller: _nameInput,
+                    textInputAction: TextInputAction.next,
+                    errorText: _invalidName ? strings.invalidName : null,
+                    onChanged: (_) {
+                      if (_invalidName) setState(() => _invalidName = false);
+                    },
                   ),
-                  textInputAction: TextInputAction.done,
-                  errorText: _amountError,
-                  onChanged: (_) {
-                    if (_amountError != null) {
-                      setState(() => _amountError = null);
-                    }
-                  },
+                  const SizedBox(height: 14),
+                  HaloTextField(
+                    label: strings.amountLabel,
+                    controller: _amountInput,
+                    hintText: strings.amountHint,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    textInputAction: TextInputAction.done,
+                    errorText: _invalidAmount ? strings.invalidAmount : null,
+                    onChanged: (_) {
+                      _amountEdited = true;
+                      if (_invalidAmount) {
+                        setState(() => _invalidAmount = false);
+                      }
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          PaymentProperties(
+            rows: [
+              PaymentProperty(label: strings.entryType, value: typeLabel),
+              PaymentProperty(label: strings.recurrence, value: strings.oneOff),
+              PaymentProperty(
+                label: widget.payment.isPreorder
+                    ? strings.releaseDate
+                    : strings.paymentDate,
+                value: formatPaymentLongDate(
+                  _date,
+                  Localizations.localeOf(context),
                 ),
-              ],
-            ),
+                onPressed: _pickDate,
+                enabled: !_saving,
+              ),
+            ],
           ),
-        ),
-        const SizedBox(height: 14),
-        PaymentProperties(
-          rows: [
-            PaymentProperty(label: 'Type', value: _typeLabel),
-            const PaymentProperty(
-              label: paymentRecurrenceLabel,
-              value: kOneOffRecurrenceSummaryLabel,
+          const SizedBox(height: 14),
+          if (_saveFailed) ...[
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                strings.paymentSaveError,
+                style: TextStyle(color: HaloColors.of(context).error),
+              ),
             ),
-            PaymentProperty(
-              label: widget.payment.isPreorder
-                  ? preorderReleaseDateLabel
-                  : paymentDateLabel,
-              value: formatPaymentLongDate(_date),
-              onPressed: _pickDate,
-              enabled: !_saving,
-            ),
+            const SizedBox(height: 10),
           ],
-        ),
-        const SizedBox(height: 14),
-        if (_saveFailed) ...[
-          Semantics(
-            liveRegion: true,
-            child: Text(
-              'Impossible d’enregistrer le paiement.',
-              style: TextStyle(color: HaloColors.of(context).error),
-            ),
+          HaloPrimaryButton(
+            label: strings.saveChanges,
+            onPressed: _saving ? null : _save,
+            expand: true,
           ),
-          const SizedBox(height: 10),
         ],
-        HaloPrimaryButton(
-          label: 'Enregistrer les modifications',
-          onPressed: _saving ? null : _save,
-          expand: true,
-        ),
-      ],
-    ),
-  );
+      ),
+    );
+  }
 }

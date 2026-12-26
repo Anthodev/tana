@@ -88,7 +88,7 @@ class _BoardPainter extends CustomPainter {
 
 class _ObjectPainter extends CustomPainter {
   const _ObjectPainter(this.type, this.day);
-  final String type;
+  final _EntryType type;
   final int day;
 
   @override
@@ -99,7 +99,7 @@ class _ObjectPainter extends CustomPainter {
         canvas.drawRect(Rect.fromLTWH(x, y, w, h), paint..color = fill);
     var center = const Offset(22, 24.5);
     switch (type) {
-      case kPreorderTypeLabel:
+      case _EntryType.preorder:
         rect(5, 12, 34, 28, const Color(0xffff9786));
         rect(3, 7, 38, 9, const Color(0xffeb725f));
         final ribbon = Path()
@@ -111,13 +111,13 @@ class _ObjectPainter extends CustomPainter {
           ..close();
         canvas.drawPath(ribbon, paint..color = const Color(0xff813746));
         center = const Offset(22, 27);
-      case kSubscriptionTypeLabel:
+      case _EntryType.subscription:
         rect(9, 4, 31, 31, const Color(0xff4879aa));
         rect(7, 7, 30, 30, const Color(0xffe1efff));
         rect(4, 10, 32, 30, const Color(0xff93c5fb));
         rect(4, 10, 5, 30, const Color(0xff497bac));
         center = const Offset(24, 24.5);
-      default:
+      case _EntryType.payment:
         final paper = Path()
           ..moveTo(5, 5)
           ..lineTo(39, 5)
