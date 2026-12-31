@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../halo/halo.dart';
 import '../l10n/l10n.dart';
 import '../settings/sources_page.dart' show showCreateSourceDialog;
+import 'currency_scope.dart';
 import 'dashboard_icons.dart';
 import 'expense_icon.dart';
 import 'expense_source.dart';
@@ -107,7 +108,8 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
     _PaymentPattern.once =>
       _isPreorder ? strings.releaseDate : strings.paymentDate,
     _PaymentPattern.installments => strings.firstInstallmentDate,
-    _PaymentPattern.monthly || _PaymentPattern.yearly => strings.firstChargeDate,
+    _PaymentPattern.monthly ||
+    _PaymentPattern.yearly => strings.firstChargeDate,
   };
   String get _resolvedName =>
       (_isSubscription ? _source?.name : null) ?? _name!;
@@ -328,7 +330,7 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
 
   void _submitAmount() {
     if (_step != _Step.amount || !_canInteract) return;
-    final amountCents = parsePaymentAmount(_amountInput.text);
+    final amountCents = context.parseAmount(_amountInput.text);
     if (amountCents == null) {
       setState(() => _invalidInput = true);
       return;
@@ -357,7 +359,9 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
   void _submitCount() {
     if (_step != _Step.installmentCount || !_canInteract) return;
     final text = _countInput.text.trim();
-    final count = RegExp(r'^[0-9]+$').hasMatch(text) ? int.tryParse(text) : null;
+    final count = RegExp(r'^[0-9]+$').hasMatch(text)
+        ? int.tryParse(text)
+        : null;
     if (count == null ||
         count < InstallmentSchedule.minCount ||
         count > InstallmentSchedule.maxCount ||
@@ -395,7 +399,9 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
     final lastOn = _isInstallment ? _latestFirstInstallment : null;
     final date = await pickEntryDate(
       context,
-      selectedOn: lastOn != null && selected.isAfter(lastOn) ? lastOn : selected,
+      selectedOn: lastOn != null && selected.isAfter(lastOn)
+          ? lastOn
+          : selected,
       lastOn: lastOn,
       now: now,
     );
@@ -607,10 +613,10 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
       ),
       _Step.amount => _inputStep(
         controller: _amountInput,
-        label: strings.amountLabel,
-        errorText: _invalidInput ? strings.invalidAmount : null,
-        hintText: strings.amountHint,
-        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        label: context.amountLabel,
+        errorText: _invalidInput ? context.amountError : null,
+        hintText: context.amountHint,
+        keyboardType: context.amountKeyboard,
         onNext: _submitAmount,
       ),
       _Step.recurrence => Column(
@@ -665,10 +671,7 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
         onNext: _submitCount,
         extra: PaymentProperty(
           label: strings.purchaseTotal,
-          value: formatPaymentAmount(
-            BigInt.from(_amountCents!),
-            Localizations.localeOf(context),
-          ),
+          value: context.money(BigInt.from(_amountCents!)),
         ),
       ),
       _Step.date => Column(
@@ -761,7 +764,7 @@ class _AddPaymentPageState extends State<AddPaymentPage> {
               PaymentProperty(label: strings.source, value: sourceName),
             PaymentProperty(
               label: _isInstallment ? strings.purchaseTotal : strings.amount,
-              value: formatPaymentAmount(BigInt.from(_amountCents!), locale),
+              value: context.money(BigInt.from(_amountCents!)),
             ),
             PaymentProperty(
               label: strings.recurrence,

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart' show ThemeMode;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:tana/l10n/app_language.dart';
+import 'package:tana/payments/currency.dart';
 import 'package:tana/payments/expense_source.dart';
 import 'package:tana/payments/installment.dart';
 import 'package:tana/payments/payment.dart';
@@ -1172,14 +1173,59 @@ void main() {
     }
   });
 
+  test('v14 upgrade preserves amounts and defaults to EUR', () async {
+    await store!.setLanguage(AppLanguage.en);
+    await store!.setSpendingLimit(4000);
+    await store!.addRecurringCharge(
+      kind: RecurringKind.payment,
+      name: 'Rent',
+      amountCents: 500,
+      cadence: RecurrenceCadence.monthly,
+      firstChargeOn: DateTime.utc(2026, 11, 3),
+    );
+    await store!.addInstallmentPurchase(
+      name: 'Lamp',
+      schedule: InstallmentSchedule(
+        totalCents: 301,
+        count: 3,
+        firstPaymentOn: DateTime.utc(2026, 10, 31),
+      ),
+    );
+    await store!.close();
+    await _withRawLedger(databasePath, (raw) async {
+      await _restoreV14(raw);
+      await raw.execute('PRAGMA user_version = 14');
+    }, readOnly: false);
+
+    store = await PaymentStore.open(
+      factory: databaseFactoryFfi,
+      path: databasePath,
+      now: () => clock,
+    );
+    expect(await store!.readCurrency(), LedgerCurrency.eur);
+    expect(await store!.readLanguage(), AppLanguage.en);
+    final month = await store!.readMonth(clock);
+    expect(month.limitCents, 4000);
+    expect(month.expenses.map((entry) => entry.amountCents), [500, 101]);
+    await _withRawLedger(databasePath, (raw) async {
+      expect(await raw.getVersion(), 15);
+      expect(await raw.query('currency_conversions'), isEmpty);
+      expect(await _postedDues(raw), [
+        (1, '2026-11-03', 500, null),
+        (1, '2026-12-03', 500, null),
+      ]);
+    });
+  });
+
   test(
-    'v13 to v14 adds spending limits without rewriting entries or preferences',
+    'v13 upgrade adds spending limits without rewriting entries or preferences',
     () async {
       const preferences = (includePreorders: false, splitTotal: true);
       await store!.setLedgerPreferences(preferences);
       await store!.addPayment(name: 'Café', amountCents: 160, date: clock);
       await store!.close();
       await _withRawLedger(databasePath, (raw) async {
+        await _restoreV14(raw);
         await raw.execute('DROP TABLE spending_limits');
         await raw.execute('PRAGMA user_version = 13');
       }, readOnly: false);
@@ -1196,7 +1242,7 @@ void main() {
       await store!.setSpendingLimit(200);
       expect((await store!.readMonth(clock)).limitCents, 200);
       await _withRawLedger(databasePath, (raw) async {
-        expect(await raw.getVersion(), 14);
+        expect(await raw.getVersion(), 15);
       });
     },
   );
@@ -1294,6 +1340,7 @@ void main() {
       // Simulate a v12 file: installments and language are present, the
       // ledger preferences keep their v3 shape (no split_total yet).
       await _withRawLedger(path, (raw) async {
+        await _restoreV14(raw);
         await _restoreLegacyLedgerPreferences(raw);
         if (legacyInclude == null) {
           await raw.delete('ledger_preferences');
@@ -1339,7 +1386,7 @@ void main() {
       );
       await migrated.close();
       await _withRawLedger(path, (raw) async {
-        expect(await raw.getVersion(), 14);
+        expect(await raw.getVersion(), 15);
       });
 
       migrated = await openMigrated();
@@ -1389,6 +1436,7 @@ void main() {
     // Restore the complete v9 schema: v10 adds the add-button table,
     // v11 the language table and v12 the installment purchases.
     await _withRawLedger(databasePath, (raw) async {
+      await _restoreV14(raw);
       await raw.execute('DROP TABLE installment_purchases');
       await raw.execute('DROP TABLE language_preferences');
       await raw.execute('DROP TABLE add_button_preferences');
@@ -1440,7 +1488,7 @@ void main() {
     await store!.close();
     store = null;
     await _withRawLedger(databasePath, (raw) async {
-      expect(await raw.getVersion(), 14);
+      expect(await raw.getVersion(), 15);
       expect(await _installmentRows(raw), [
         (
           purchase.id,
@@ -1482,6 +1530,7 @@ void main() {
 
       // Restore the complete schema of the simulated version.
       await _withRawLedger(path, (raw) async {
+        await _restoreV14(raw);
         await raw.execute('DROP TABLE installment_purchases');
         if (version == 10) {
           await raw.execute('DROP TABLE language_preferences');
@@ -1527,7 +1576,7 @@ void main() {
       await legacy.close();
 
       await _withRawLedger(path, (raw) async {
-        expect(await raw.getVersion(), 14);
+        expect(await raw.getVersion(), 15);
         expect(await _installmentRows(raw), [
           (
             purchase.id,
@@ -3513,6 +3562,16 @@ END
   } finally {
     await database.close();
   }
+}
+
+Future<void> _restoreV14(Database raw) async {
+  await raw.execute('DROP TABLE currency_conversions');
+  await raw.execute(
+    'ALTER TABLE recurring_charges DROP COLUMN next_due_amount',
+  );
+  await raw.execute(
+    'ALTER TABLE installment_purchases DROP COLUMN due_amounts',
+  );
 }
 
 Future<void> _restoreLegacyLedgerPreferences(Database raw) async {

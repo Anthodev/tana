@@ -8,6 +8,8 @@ import 'package:material_ui/material_ui.dart';
 import '../halo/halo.dart';
 import '../l10n/app_language.dart';
 import '../l10n/l10n.dart';
+import 'currency.dart';
+import 'currency_scope.dart';
 import 'expense_icon.dart';
 import 'payment.dart';
 import 'payment_format.dart';
@@ -40,6 +42,7 @@ class PaymentsHomePage extends StatefulWidget {
     required this.onOpenExpense,
     required this.onLanguageLoaded,
     required this.onThemeLoaded,
+    this.onCurrencyLoaded,
     required this.onOpenSettings,
   });
 
@@ -62,6 +65,7 @@ class PaymentsHomePage extends StatefulWidget {
   onOpenExpense;
 
   final ValueChanged<AppLanguage> onLanguageLoaded;
+  final ValueChanged<LedgerCurrency>? onCurrencyLoaded;
 
   /// Reports the persisted theme mode before the Home actions are enabled.
   final ValueChanged<ThemeMode> onThemeLoaded;
@@ -81,6 +85,7 @@ class PaymentsHomePage extends StatefulWidget {
 class _PaymentsHomePageState extends State<PaymentsHomePage>
     with WidgetsBindingObserver {
   PaymentStore? _store;
+  LedgerCurrency _currency = LedgerCurrency.eur;
   bool _opening = true;
   bool _languageLoaded = false;
   bool _openingFailed = false;
@@ -137,6 +142,13 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final currency = context.ledgerCurrency;
+    if (_currency != currency) {
+      // Drop the previous units and supersede any older read before rendering
+      // the new symbol, even when Settings still covers the pinned month.
+      _currency = currency;
+      _readMonth(invalidate: true);
+    }
     final isCurrent = ModalRoute.of(context)?.isCurrent ?? false;
     if (isCurrent && !_routeWasCurrent) {
       _scheduleFocusRestore();
@@ -247,6 +259,10 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
         if (!mounted) return;
         final onLeft = await opened.readAddOnLeft();
         if (!mounted) return;
+        final currency = await opened.readCurrency();
+        if (!mounted) return;
+        _currency = currency;
+        widget.onCurrencyLoaded?.call(currency);
         widget.onThemeLoaded(themeMode);
         setState(() {
           _store = opened;
@@ -1086,16 +1102,6 @@ class _Summary extends StatelessWidget {
   final VoidCallback? onLimit;
   final VoidCallback? retry;
 
-  /// Exact amount without a zero fraction (`1 500 €` / `€1,500`), keeping
-  /// nonzero cents (`10,50 €` / `€10.50`).
-  String _compactAmount(BigInt cents, Locale locale) {
-    final full = formatPaymentAmount(cents, locale);
-    if (cents % BigInt.from(100) != BigInt.zero) return full;
-    return locale.languageCode == 'fr'
-        ? full.replaceFirst(',00', '')
-        : full.replaceFirst('.00', '');
-  }
-
   double _textWidth(BuildContext context, String text, TextStyle style) {
     return TextPainter.computeWidth(
       text: TextSpan(text: text, style: style),
@@ -1288,7 +1294,6 @@ class _Summary extends StatelessWidget {
     final split = preferences.splitTotal
         ? data?.splitCents(includePreorders: include)
         : null;
-    final locale = Localizations.localeOf(context);
     final note = include
         ? strings.preordersIncluded
         : strings.preordersExcluded;
@@ -1311,9 +1316,9 @@ class _Summary extends StatelessWidget {
             ? displayedSplit.toDateCents
             : month.totalCents(includePreorders: include);
         limitTrailing = relevant == eligible
-            ? '/ ${_compactAmount(limit, locale)}'
-            : '${strings.toDate} · ${_compactAmount(eligible, locale)} / '
-                  '${_compactAmount(limit, locale)}';
+            ? '/ ${context.money(limit, compact: true)}'
+            : '${strings.toDate} · ${context.money(eligible, compact: true)} / '
+                  '${context.money(limit, compact: true)}';
         if (eligible >= limit) {
           status = eligible == limit
               ? strings.limitReached
@@ -1324,11 +1329,11 @@ class _Summary extends StatelessWidget {
       final displayed = <String>[
         if (split != null) ...[
           '${current ? '${strings.toDate} · ${strings.currentMonth}' : strings.toDate} '
-              '${formatPaymentAmount(split.toDateCents, locale)}',
-          '${strings.upcoming} ${formatPaymentAmount(split.expectedCents, locale)}',
+              '${context.money(split.toDateCents)}',
+          '${strings.upcoming} ${context.money(split.expectedCents)}',
         ] else
           '${current ? strings.currentMonthTotal : strings.monthlyTotal} '
-              '${formatPaymentAmount(month.totalCents(includePreorders: include), locale)}',
+              '${context.money(month.totalCents(includePreorders: include))}',
       ];
       buttonLabel = [
         ...displayed,
@@ -1336,7 +1341,7 @@ class _Summary extends StatelessWidget {
         [
           strings.monthLimit,
           if (limitCents != null)
-            '${strings.limitScope} : ${formatPaymentAmount(eligible, locale)} / ${formatPaymentAmount(BigInt.from(limitCents), locale)}',
+            '${strings.limitScope} : ${context.money(eligible)} / ${context.money(BigInt.from(limitCents))}',
           ?status,
         ].join(' · '),
       ].join(' · ');
@@ -1353,7 +1358,7 @@ class _Summary extends StatelessWidget {
             child: _amountRow(
               context,
               strings.toDate,
-              formatPaymentAmount(split.toDateCents, locale),
+              context.money(split.toDateCents),
               semanticsLabel: current
                   ? '${strings.toDate} · ${strings.currentMonth}'
                   : null,
@@ -1378,7 +1383,7 @@ class _Summary extends StatelessWidget {
             child: _amountRow(
               context,
               strings.upcoming,
-              formatPaymentAmount(split.expectedCents, locale),
+              context.money(split.expectedCents),
             ),
           ),
           const SizedBox(height: 3),
@@ -1397,10 +1402,7 @@ class _Summary extends StatelessWidget {
             strings.monthlyTotal,
             data == null
                 ? null
-                : formatPaymentAmount(
-                    data!.totalCents(includePreorders: include),
-                    locale,
-                  ),
+                : context.money(data!.totalCents(includePreorders: include)),
             semanticsLabel: current ? strings.currentMonthTotal : null,
           ),
           if (data != null) ...[

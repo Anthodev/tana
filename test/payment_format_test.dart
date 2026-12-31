@@ -3,6 +3,7 @@ import 'dart:ui' show Locale;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tana/l10n/app_language.dart';
 import 'package:tana/l10n/l10n.dart';
+import 'package:tana/payments/currency.dart';
 import 'package:tana/payments/payment_format.dart';
 
 void main() {
@@ -85,6 +86,69 @@ void main() {
 
   const fr = Locale('fr', 'FR');
   const en = Locale('en', 'GB');
+
+  test('minor units follow the ledger currency, not the language', () {
+    const usd = LedgerCurrency.usd;
+    const gbp = LedgerCurrency.gbp;
+    expect(
+      formatPaymentAmount(BigInt.from(123456), fr, currency: usd),
+      '1\u202f234,56\u00a0\$',
+    );
+    expect(formatPaymentAmount(BigInt.from(-105), en, currency: gbp), '-£1.05');
+    expect(formatEditableAmount(5, fr, currency: gbp), '0,05');
+    expect(parsePaymentAmount('0,05', currency: usd), 5);
+    expect(
+      formatPaymentAmount(
+        BigInt.from(100000),
+        en,
+        currency: usd,
+        compact: true,
+      ),
+      r'$1,000',
+    );
+    expect(
+      formatPaymentAmount(
+        BigInt.from(100001),
+        en,
+        currency: gbp,
+        compact: true,
+      ),
+      '£1,000.01',
+    );
+  });
+
+  test('yen input rejects any fraction and retains the integer range', () {
+    const jpy = LedgerCurrency.jpy;
+    for (final invalid in ['5.0', '1,00', '.5', '0', '9223372036854775808']) {
+      expect(
+        parsePaymentAmount(invalid, currency: jpy),
+        isNull,
+        reason: invalid,
+      );
+    }
+    expect(parsePaymentAmount('1 234', currency: jpy), 1234);
+    expect(
+      parsePaymentAmount('9223372036854775807', currency: jpy),
+      9223372036854775807,
+    );
+    expect(formatEditableAmount(1234, fr, currency: jpy), '1234');
+    expect(
+      formatPaymentAmount(BigInt.from(1234), fr, currency: jpy),
+      '1\u202f234\u00a0¥',
+    );
+    expect(
+      formatPaymentAmount(BigInt.from(1000), en, currency: jpy, compact: true),
+      '¥1,000',
+    );
+    expect(
+      formatPaymentAmount(
+        BigInt.parse('18446744073709551614'),
+        en,
+        currency: jpy,
+      ),
+      '¥18,446,744,073,709,551,614',
+    );
+  });
 
   group('formatPaymentAmount', () {
     test('formats zero in French and English', () {

@@ -337,12 +337,11 @@ String _dayLabel(
   final counted = entries.where((e) => include || !_preorder(e));
   final amount = counted.isEmpty
       ? strings.excludedFromTotal
-      : formatPaymentAmount(
+      : context.money(
           counted.fold(
             BigInt.zero,
             (sum, e) => sum + BigInt.from(e.amountCents),
           ),
-          locale,
         );
   return strings.dayLabel(
     formatPaymentLongDate(entries.first.date, locale),

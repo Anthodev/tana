@@ -7,8 +7,9 @@ import 'package:material_ui/material_ui.dart';
 import '../halo/halo.dart';
 import '../l10n/app_language.dart';
 import '../l10n/l10n.dart';
+import '../payments/currency.dart';
+import '../payments/currency_scope.dart';
 import '../payments/payment.dart';
-import '../payments/payment_format.dart';
 import '../payments/payment_page_parts.dart';
 import '../payments/spending_limit_page.dart';
 
@@ -22,6 +23,7 @@ class SettingsPage extends StatefulWidget {
     required this.language,
     required this.onLanguageCommit,
     required this.onOpenSources,
+    this.onOpenCurrency,
     this.readAddOnLeft,
     this.onAddOnLeftCommit,
     this.readDefaultLimit,
@@ -36,6 +38,7 @@ class SettingsPage extends StatefulWidget {
   final ValueListenable<AppLanguage> language;
   final Future<void> Function(AppLanguage language) onLanguageCommit;
   final Future<void> Function() onOpenSources;
+  final Future<void> Function()? onOpenCurrency;
   final Future<bool> Function()? readAddOnLeft;
   final Future<void> Function(bool onLeft)? onAddOnLeftCommit;
   final Future<int?> Function()? readDefaultLimit;
@@ -55,6 +58,8 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _readFailed = false;
   bool _saving = false;
   _Preference? _failed;
+  LedgerCurrency? _currency;
+  final _currencyFocus = FocusNode(debugLabel: 'settings-currency');
   int? _defaultLimit;
   bool _loadingLimit = true;
   bool _limitReadFailed = false;
@@ -101,7 +106,6 @@ class _SettingsPageState extends State<SettingsPage> {
   void initState() {
     super.initState();
     if (widget.readAddOnLeft != null) _loadPosition();
-    if (widget.readDefaultLimit != null) _loadLimit();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && ModalRoute.of(context)?.isCurrent == true) {
         _titleFocus.requestFocus();
@@ -110,7 +114,21 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final currency = context.ledgerCurrency;
+    if (_currency == currency) return;
+    _currency = currency;
+    if (widget.readDefaultLimit != null) {
+      _loadingLimit = true;
+      _defaultLimit = null;
+      _loadLimit();
+    }
+  }
+
+  @override
   void dispose() {
+    _currencyFocus.dispose();
     _titleFocus.dispose();
     _sourcesFocus.dispose();
     _limitFocus.dispose();
@@ -282,6 +300,14 @@ class _SettingsPageState extends State<SettingsPage> {
           _block(colors, _Preference.position, _position(colors)),
         _block(colors, _Preference.totalDisplay, _totalDisplay(colors)),
         if (widget.readDefaultLimit != null) _limitButton(colors),
+        if (widget.onOpenCurrency != null)
+          _lineButton(
+            colors,
+            strings.currency,
+            _currencyFocus,
+            widget.onOpenCurrency,
+            note: context.ledgerCurrency.code,
+          ),
         _lineButton(
           colors,
           strings.sources,
@@ -355,17 +381,20 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _loadLimit() async {
+    final currency = _currency;
     if (_limitReadFailed) setState(() => _limitReadFailed = false);
     try {
       final cents = await widget.readDefaultLimit!();
-      if (mounted) {
+      if (mounted && currency == _currency) {
         setState(() {
           _defaultLimit = cents;
           _loadingLimit = false;
         });
       }
     } catch (_) {
-      if (mounted) setState(() => _limitReadFailed = true);
+      if (mounted && currency == _currency) {
+        setState(() => _limitReadFailed = true);
+      }
     }
   }
 
@@ -404,10 +433,7 @@ class _SettingsPageState extends State<SettingsPage> {
           ? strings.loading
           : saved == null
           ? strings.noLimit
-          : formatPaymentAmount(
-              BigInt.from(saved),
-              Localizations.localeOf(context),
-            ),
+          : context.money(BigInt.from(saved)),
     );
   }
 

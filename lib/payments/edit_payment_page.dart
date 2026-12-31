@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../halo/halo.dart';
 import '../l10n/l10n.dart';
+import 'currency_scope.dart';
 import 'payment.dart';
 import 'payment_format.dart';
 import 'payment_page_parts.dart';
@@ -47,10 +48,7 @@ class _EditPaymentPageState extends State<EditPaymentPage> {
     super.didChangeDependencies();
     final value = _amountInput.value;
     if (_amountEdited || !value.composing.isCollapsed) return;
-    final text = formatEditableAmount(
-      widget.payment.amountCents,
-      Localizations.localeOf(context),
-    );
+    final text = context.editableAmount(widget.payment.amountCents);
     if (text != value.text) _amountInput.value = value.copyWith(text: text);
   }
 
@@ -79,7 +77,7 @@ class _EditPaymentPageState extends State<EditPaymentPage> {
   Future<void> _save() async {
     if (_saving || ModalRoute.of(context)?.isCurrent != true) return;
     final name = _nameInput.text.trim();
-    final amountCents = parsePaymentAmount(_amountInput.text);
+    final amountCents = context.parseAmount(_amountInput.text);
     setState(() {
       _saveFailed = false;
       _invalidName = name.isEmpty;
@@ -147,14 +145,12 @@ class _EditPaymentPageState extends State<EditPaymentPage> {
                   ),
                   const SizedBox(height: 14),
                   HaloTextField(
-                    label: strings.amountLabel,
+                    label: context.amountLabel,
                     controller: _amountInput,
-                    hintText: strings.amountHint,
-                    keyboardType: const TextInputType.numberWithOptions(
-                      decimal: true,
-                    ),
+                    hintText: context.amountHint,
+                    keyboardType: context.amountKeyboard,
                     textInputAction: TextInputAction.done,
-                    errorText: _invalidAmount ? strings.invalidAmount : null,
+                    errorText: _invalidAmount ? context.amountError : null,
                     onChanged: (_) {
                       _amountEdited = true;
                       if (_invalidAmount) {

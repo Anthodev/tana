@@ -208,7 +208,7 @@ class _EntryRow extends StatelessWidget {
     final gap = SizedBox(width: compact ? 7 : 10);
     final strings = context.l10n;
     final locale = Localizations.localeOf(context);
-    final amount = formatPaymentAmount(BigInt.from(entry.amountCents), locale);
+    final amount = context.money(BigInt.from(entry.amountCents));
     final date = formatPaymentLongDate(entry.date, locale);
     final kind = _typeOf(entry);
     final pre = kind == _EntryType.preorder;
