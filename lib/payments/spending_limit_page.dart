@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../halo/halo.dart';
 import '../l10n/l10n.dart';
+import 'currency_scope.dart';
 import 'payment_format.dart';
 import 'payment_page_parts.dart';
 
@@ -39,7 +40,7 @@ class _SpendingLimitPageState extends State<SpendingLimitPage> {
     if (amount == null || _edited || !_input.value.composing.isCollapsed) {
       return;
     }
-    final text = formatEditableAmount(amount, Localizations.localeOf(context));
+    final text = context.editableAmount(amount);
     if (_input.text != text) _input.text = text;
   }
 
@@ -57,7 +58,7 @@ class _SpendingLimitPageState extends State<SpendingLimitPage> {
 
   Future<void> _save({bool remove = false}) async {
     if (_saving || ModalRoute.of(context)?.isCurrent != true) return;
-    final cents = remove ? null : parsePaymentAmount(_input.text);
+    final cents = remove ? null : context.parseAmount(_input.text);
     if (!remove && cents == null) {
       setState(() {
         _invalid = true;
@@ -116,7 +117,7 @@ class _SpendingLimitPageState extends State<SpendingLimitPage> {
             ),
             if (fallback != null)
               Text(
-                '${strings.defaultLimit} · ${formatPaymentAmount(BigInt.from(fallback), locale)}',
+                '${strings.defaultLimit} · ${context.money(BigInt.from(fallback))}',
                 style: TextStyle(
                   color: colors.ink,
                   fontFeatures: HaloTypography.tabularFigures,
@@ -127,12 +128,10 @@ class _SpendingLimitPageState extends State<SpendingLimitPage> {
               focusNode: _focus,
               autofocus: true,
               readOnly: _saving,
-              label: strings.amountLabel,
-              errorText: _invalid ? strings.invalidAmount : null,
-              hintText: strings.amountHint,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-              ),
+              label: context.amountLabel,
+              errorText: _invalid ? context.amountError : null,
+              hintText: context.amountHint,
+              keyboardType: context.amountKeyboard,
               textInputAction: TextInputAction.done,
               onSubmitted: (_) => _save(),
               onChanged: (_) {

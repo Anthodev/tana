@@ -3,6 +3,8 @@ import 'dart:ui' show Locale;
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:intl/intl.dart';
 
+import 'currency.dart';
+
 const String _narrowNoBreakSpace = '\u202f';
 const String _noBreakSpace = '\u00a0';
 final BigInt _maxSignedInt64 = BigInt.parse('9223372036854775807');
@@ -39,42 +41,57 @@ String formatPreorderDate(DateTime date, Locale locale) {
   return DateFormat('EEEE d MMMM', locale.toString()).format(date);
 }
 
-/// Formats an exact cent amount in euros for [locale]: `1␣234,56 €` in
-/// French (narrow no-break space grouping, comma decimal, suffix) or
-/// `€1,234.56` in English. The sign, if any, comes before the whole string.
-String formatPaymentAmount(BigInt cents, Locale locale) {
-  final negative = cents.isNegative;
-  final absolute = cents.abs();
-  final wholeEuros = absolute ~/ BigInt.from(100);
-  final remainder = (absolute % BigInt.from(100)).toInt();
-  final fraction = remainder.toString().padLeft(2, '0');
-  final sign = negative ? '-' : '';
-  if (locale.languageCode == 'fr') {
-    final grouped = _groupThousands(wholeEuros.toString(), _narrowNoBreakSpace);
-    return '$sign$grouped,$fraction$_noBreakSpace€';
-  }
-  final grouped = _groupThousands(wholeEuros.toString(), ',');
-  return '$sign€$grouped.$fraction';
+/// The ledger stores integer minor units, including whole yen. Format digits
+/// directly so even totals beyond int64 never pass through a double.
+String formatPaymentAmount(
+  BigInt amount,
+  Locale locale, {
+  LedgerCurrency currency = LedgerCurrency.eur,
+  bool compact = false,
+}) {
+  final number = _number(amount, locale, currency, compact: compact);
+  final sign = amount.isNegative ? '-' : '';
+  return locale.languageCode == 'fr'
+      ? '$sign$number$_noBreakSpace${currency.symbol}'
+      : '$sign${currency.symbol}$number';
 }
 
-/// Formats an exact cent amount for an editable field in [locale], without
-/// grouping or currency: `1234,56` in French, `1234.56` in English.
-String formatEditableAmount(int cents, Locale locale) {
-  final sign = cents.isNegative ? '-' : '';
-  final absolute = cents.abs();
-  final whole = absolute ~/ 100;
-  final fraction = (absolute % 100).toString().padLeft(2, '0');
-  final decimal = locale.languageCode == 'fr' ? ',' : '.';
-  return '$sign$whole$decimal$fraction';
+String _number(
+  BigInt amount,
+  Locale locale,
+  LedgerCurrency currency, {
+  bool editable = false,
+  bool compact = false,
+}) {
+  final french = locale.languageCode == 'fr';
+  final digits = amount.abs().toString().padLeft(currency.digits + 1, '0');
+  final split = digits.length - currency.digits;
+  final whole = digits.substring(0, split);
+  final fraction = digits.substring(split);
+  final grouped = editable
+      ? whole
+      : _groupThousands(whole, french ? _narrowNoBreakSpace : ',');
+  if (fraction.isEmpty || (compact && fraction == '00')) return grouped;
+  return "$grouped${french ? ',' : '.'}$fraction";
 }
 
-/// Parses a French euro amount into exact cents.
-///
-/// Accepts ungrouped digits or groups of three separated by a space, a
-/// no-break space or a narrow no-break space, optionally followed by `,` or
-/// `.` and one or two fractional digits. Returns `null` for blank, malformed,
-/// negative, zero or out-of-range input.
-int? parsePaymentAmount(String text) {
+/// Editable values have neither grouping nor currency symbol.
+String formatEditableAmount(
+  int amount,
+  Locale locale, {
+  LedgerCurrency currency = LedgerCurrency.eur,
+}) {
+  final sign = amount.isNegative ? '-' : '';
+  final number = _number(BigInt.from(amount), locale, currency, editable: true);
+  return '$sign$number';
+}
+
+/// Parses a positive amount into exact minor units. Space grouping is optional;
+/// both languages accept either decimal separator for fractional currencies.
+int? parsePaymentAmount(
+  String text, {
+  LedgerCurrency currency = LedgerCurrency.eur,
+}) {
   final input = text.trim();
   if (input.isEmpty) {
     return null;
@@ -99,7 +116,7 @@ int? parsePaymentAmount(String text) {
       : input.substring(separatorIndex + 1);
 
   if (separatorIndex != -1) {
-    if (fractionText.isEmpty || fractionText.length > 2) {
+    if (fractionText.isEmpty || fractionText.length > currency.digits) {
       return null;
     }
     for (var index = 0; index < fractionText.length; index++) {
@@ -114,16 +131,11 @@ int? parsePaymentAmount(String text) {
     return null;
   }
 
-  final whole = wholeDigits.isEmpty ? BigInt.zero : BigInt.parse(wholeDigits);
-  final fraction = fractionText.isEmpty
-      ? BigInt.zero
-      : BigInt.parse(fractionText.padRight(2, '0'));
-  final cents = whole * BigInt.from(100) + fraction;
-
-  if (cents <= BigInt.zero || cents > _maxSignedInt64) {
-    return null;
-  }
-  return cents.toInt();
+  final amount = BigInt.parse(
+    wholeDigits + fractionText.padRight(currency.digits, '0'),
+  );
+  if (amount <= BigInt.zero || amount > _maxSignedInt64) return null;
+  return amount.toInt();
 }
 
 String? _parseWholeDigits(String text) {

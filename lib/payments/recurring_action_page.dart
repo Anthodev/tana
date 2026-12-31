@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../halo/halo.dart';
 import '../l10n/l10n.dart';
+import 'currency_scope.dart';
 import 'payment.dart';
 import 'payment_format.dart';
 import 'payment_page_parts.dart';
@@ -68,10 +69,7 @@ class _RecurringActionPageState extends State<RecurringActionPage> {
     final input = _amountInput!;
     final value = input.value;
     if (!value.composing.isCollapsed) return;
-    final text = formatEditableAmount(
-      widget.occurrence.amountCents,
-      Localizations.localeOf(context),
-    );
+    final text = context.editableAmount(widget.occurrence.amountCents);
     if (text != value.text) input.value = value.copyWith(text: text);
   }
 
@@ -123,7 +121,7 @@ class _RecurringActionPageState extends State<RecurringActionPage> {
     final amountInput = _amountInput;
     final amountCents = amountInput == null
         ? null
-        : parsePaymentAmount(amountInput.text);
+        : context.parseAmount(amountInput.text);
     final invalidAmount = amountInput != null && amountCents == null;
     final invalidEffectiveDate =
         !_isCorrection &&
@@ -262,14 +260,12 @@ class _RecurringActionPageState extends State<RecurringActionPage> {
               child: IgnorePointer(
                 ignoring: _saving,
                 child: HaloTextField(
-                  label: strings.amountLabel,
+                  label: context.amountLabel,
                   controller: amountInput,
-                  hintText: strings.amountHint,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
+                  hintText: context.amountHint,
+                  keyboardType: context.amountKeyboard,
                   textInputAction: TextInputAction.done,
-                  errorText: _invalidAmount ? strings.invalidAmount : null,
+                  errorText: _invalidAmount ? context.amountError : null,
                   onChanged: (_) {
                     _amountEdited = true;
                     if (_invalidAmount) setState(() => _invalidAmount = false);

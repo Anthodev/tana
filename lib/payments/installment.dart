@@ -7,7 +7,9 @@ final class InstallmentSchedule {
     required int totalCents,
     required int count,
     required DateTime firstPaymentOn,
-  }) : totalCents = _validatedTotalCents(totalCents, count),
+    List<int>? amounts,
+  }) : amounts = _validatedAmounts(amounts, count, totalCents),
+       totalCents = _validatedTotalCents(totalCents, count),
        count = _validatedCount(count),
        firstPaymentOn = _validatedFirstPaymentOn(firstPaymentOn, count);
 
@@ -19,6 +21,10 @@ final class InstallmentSchedule {
   final int count;
   final DateTime firstPaymentOn;
 
+  /// Converted dues have individual rates and cannot be split from the total.
+  /// Null preserves the original even split with the remainder on the last due.
+  final List<int>? amounts;
+
   DateTime get lastPaymentOn => dueAt(count - 1).date;
 
   InstallmentDue dueAt(int index) {
@@ -26,9 +32,9 @@ final class InstallmentSchedule {
       throw RangeError.range(index, 0, count - 1, 'index');
     }
     final baseAmount = totalCents ~/ count;
-    final amountCents = index == count - 1
-        ? baseAmount + totalCents % count
-        : baseAmount;
+    final amountCents =
+        amounts?[index] ??
+        (index == count - 1 ? baseAmount + totalCents % count : baseAmount);
     return (
       number: index + 1,
       date: anchoredDateInMonth(
@@ -49,6 +55,22 @@ final class InstallmentSchedule {
       return null;
     }
     return dueAt(index);
+  }
+
+  static List<int>? _validatedAmounts(
+    List<int>? amounts,
+    int count,
+    int total,
+  ) {
+    if (amounts == null) return null;
+    final dues = List<int>.unmodifiable(amounts);
+    if (dues.length != count ||
+        dues.any((amount) => amount <= 0) ||
+        dues.fold(BigInt.zero, (sum, amount) => sum + BigInt.from(amount)) !=
+            BigInt.from(total)) {
+      throw ArgumentError('Installment amounts do not match the purchase.');
+    }
+    return dues;
   }
 
   static int _validatedCount(int count) {

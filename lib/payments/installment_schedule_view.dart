@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../halo/halo.dart';
 import '../l10n/l10n.dart';
+import 'currency_scope.dart';
 import 'installment.dart';
 import 'payment_format.dart';
 
@@ -75,7 +76,7 @@ class InstallmentScheduleView extends StatelessWidget {
     final locale = Localizations.localeOf(context);
     final label = context.l10n.installmentNumber(due.number, schedule.count);
     final date = formatPaymentLongDate(due.date, locale);
-    final amount = formatPaymentAmount(BigInt.from(due.amountCents), locale);
+    final amount = context.money(BigInt.from(due.amountCents));
     final labelStyle = TextStyle(
       color: colors.ink,
       fontSize: compact ? 15 : 15.7,

@@ -1,14 +1,19 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:material_ui/material_ui.dart' show ThemeMode;
 import 'package:sqflite/sqflite.dart';
 
 import '../l10n/app_language.dart';
+import 'currency.dart';
 import 'dashboard_icons.dart';
 import 'expense_source.dart';
 import 'installment.dart';
 import 'payment.dart';
 import 'recurrence.dart';
+
+part 'payment_store_currency.dart';
 
 typedef _DatedPrice = ({String effectiveOn, int amountCents});
 
@@ -28,7 +33,7 @@ class PaymentStore {
   static const String _installmentTable = 'installment_purchases';
   static const String _limitsTable = 'spending_limits';
   static const String _defaultScope = 'default';
-  static const int _schemaVersion = 14;
+  static const int _schemaVersion = 15;
   static const String _civilDatePattern =
       '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]';
   static const int _postingSeriesBatchSize = 128;
@@ -75,6 +80,7 @@ CREATE TABLE payments(
           await _createInstallmentPurchases(database);
           await _addSplitTotal(database);
           await _createSpendingLimits(database);
+          await _createCurrencyStorage(database);
         },
         onUpgrade: (database, oldVersion, newVersion) async {
           if (oldVersion < 2) await _createRecurringCharges(database);
@@ -96,6 +102,7 @@ CREATE TABLE payments(
           if (oldVersion < 12) await _createInstallmentPurchases(database);
           if (oldVersion < 13) await _addSplitTotal(database);
           if (oldVersion < 14) await _createSpendingLimits(database);
+          if (oldVersion < 15) await _createCurrencyStorage(database);
         },
       ),
     );
@@ -499,6 +506,7 @@ END
       'name': name,
       'total_cents': schedule.totalCents,
       'installment_count': schedule.count,
+      if (schedule.amounts != null) 'due_amounts': jsonEncode(schedule.amounts),
       'first_payment_on': _dateKey(schedule.firstPaymentOn),
       'last_payment_on': _dateKey(schedule.lastPaymentOn),
       'source_id': source?.id,
@@ -579,6 +587,25 @@ END
         );
       }
 
+      // After a clock rollback a later price may still govern the converted
+      // due. Only clear its override if this edit takes effect on that due.
+      final cursor = row['next_due_on'] as String?;
+      if (row['next_due_amount'] != null &&
+          cursor != null &&
+          effectiveKey.compareTo(cursor) <= 0) {
+        await transaction.update(
+          _recurringTable,
+          {'next_due_amount': null},
+          where:
+              '''
+id = ? AND NOT EXISTS (
+  SELECT 1 FROM $_recurringPricesTable
+  WHERE series_id = ? AND effective_on > ? AND effective_on <= ?
+)
+''',
+          whereArgs: [seriesId, seriesId, effectiveKey, cursor],
+        );
+      }
       final updated = await transaction.update(
         _recurringPricesTable,
         <String, Object?>{'amount_cents': amountCents},
@@ -622,8 +649,10 @@ END
         _recurringTable,
         <String, Object?>{
           'ends_on': effectiveKey,
-          if (cursor != null && cursor.compareTo(effectiveKey) >= 0)
+          if (cursor != null && cursor.compareTo(effectiveKey) >= 0) ...{
             'next_due_on': null,
+            'next_due_amount': null,
+          },
         },
         where: 'id = ?',
         whereArgs: <Object?>[seriesId],
@@ -707,6 +736,17 @@ END
       );
     });
   }
+
+  Future<LedgerCurrency> readCurrency() async =>
+      (await _readCurrencyState(_database)).currency;
+
+  Future<CurrencyPreview> previewCurrency(
+    LedgerCurrency target, {
+    FxProvider provider = const EcbProvider(),
+  }) => _previewCurrency(this, target, provider);
+
+  Future<void> applyCurrency(CurrencyPreview preview) =>
+      _applyCurrency(this, preview);
 
   Future<LedgerPreferences> readLedgerPreferences() async {
     final rows = await _database.query(
@@ -923,6 +963,7 @@ WHERE occurrence.due_on BETWEEN ? AND ?
           'name',
           'total_cents',
           'installment_count',
+          'due_amounts',
           'first_payment_on',
           'source_id',
           'source_name',
@@ -934,11 +975,7 @@ WHERE occurrence.due_on BETWEEN ? AND ?
         final purchase = InstallmentPurchase(
           id: row['id'] as int,
           name: row['name'] as String,
-          schedule: InstallmentSchedule(
-            totalCents: row['total_cents'] as int,
-            count: row['installment_count'] as int,
-            firstPaymentOn: _dateFromKey(row['first_payment_on'] as String),
-          ),
+          schedule: _scheduleFromRow(row),
           sourceId: row['source_id'] as int?,
           sourceName: row['source_name'] as String?,
         );
@@ -988,7 +1025,9 @@ WHERE occurrence.due_on BETWEEN ? AND ?
               RecurringOccurrence(
                 charge: charge,
                 date: due,
-                amountCents: amountCents,
+                amountCents: dueKey == row['next_due_on']
+                    ? (row['next_due_amount'] as int?) ?? amountCents
+                    : amountCents,
                 sourceName: charge.sourceName,
               ),
             );
@@ -1082,6 +1121,18 @@ WHERE occurrence.due_on BETWEEN ? AND ?
     }
   }
 
+  static InstallmentSchedule _scheduleFromRow(Map<String, Object?> row) {
+    final amounts = row['due_amounts'] as String?;
+    return InstallmentSchedule(
+      totalCents: row['total_cents'] as int,
+      count: row['installment_count'] as int,
+      firstPaymentOn: _dateFromKey(row['first_payment_on'] as String),
+      amounts: amounts == null
+          ? null
+          : (jsonDecode(amounts) as List).cast<int>(),
+    );
+  }
+
   static RecurringCharge _chargeFromRow(Map<String, Object?> row) {
     final endKey = row['ends_on'] as String?;
     return RecurringCharge(
@@ -1095,6 +1146,34 @@ WHERE occurrence.due_on BETWEEN ? AND ?
       sourceName: row['source_name'] as String?,
       endsOn: endKey == null ? null : _dateFromKey(endKey),
     );
+  }
+
+  // Share the catch-up calculation with a read-only conversion preview.
+  // The cursor override belongs to one date, never to the price schedule.
+  static Iterable<({DateTime date, int amount})> _pendingDues(
+    Map<String, Object?> row,
+    RecurringCharge charge,
+    List<_DatedPrice> prices,
+  ) sync* {
+    final cursor = row['next_due_on'] as String?;
+    if (cursor == null) return;
+    var amount = charge.amountCents;
+    var priceIndex = 0;
+    DateTime? due = _dateFromKey(cursor);
+    while (due != null) {
+      final key = _dateKey(due);
+      while (priceIndex < prices.length &&
+          prices[priceIndex].effectiveOn.compareTo(key) <= 0) {
+        amount = prices[priceIndex++].amountCents;
+      }
+      yield (
+        date: due,
+        amount: key == cursor
+            ? (row['next_due_amount'] as int?) ?? amount
+            : amount,
+      );
+      due = charge.nextDueOnOrAfter(due.add(const Duration(days: 1)));
+    }
   }
 
   static Future<void> _postPastDues(
@@ -1123,41 +1202,42 @@ WHERE occurrence.due_on BETWEEN ? AND ?
         lastKey: _dateKey(today.subtract(const Duration(days: 1))),
       );
       var batch = transaction.batch();
-      var pendingWrites = 0;
+      Future<void> flush() async {
+        // Inserts return generated row IDs and cursor updates by primary key
+        // return one. A silently skipped write must roll back both together.
+        final results = await batch.commit();
+        if (results.any((result) => result is! int || result <= 0)) {
+          throw StateError('Recurring posting was not recorded.');
+        }
+        batch = transaction.batch();
+      }
+
       for (final row in rows) {
         final charge = _chargeFromRow(row);
         final prices = pricesBySeries[charge.id] ?? const <_DatedPrice>[];
-        var amountCents = charge.amountCents;
-        var priceIndex = 0;
-        DateTime? due = _dateFromKey(row['next_due_on'] as String);
-        while (due != null && due.isBefore(today)) {
-          final dueKey = _dateKey(due);
-          while (priceIndex < prices.length &&
-              prices[priceIndex].effectiveOn.compareTo(dueKey) <= 0) {
-            amountCents = prices[priceIndex++].amountCents;
+        String? next;
+        for (final due in _pendingDues(row, charge, prices)) {
+          if (!due.date.isBefore(today)) {
+            next = _dateKey(due.date);
+            break;
           }
           batch.insert(_occurrencesTable, <String, Object?>{
             'series_id': charge.id,
-            'due_on': dueKey,
-            'amount_cents': amountCents,
+            'due_on': _dateKey(due.date),
+            'amount_cents': due.amount,
             'source_name': charge.sourceName,
           });
-          if (++pendingWrites >= _postingWriteBatchSize) {
-            await batch.commit(noResult: true);
-            batch = transaction.batch();
-            pendingWrites = 0;
-          }
-          due = charge.nextDueOnOrAfter(due.add(const Duration(days: 1)));
+          if (batch.length >= _postingWriteBatchSize) await flush();
         }
         batch.update(
           _recurringTable,
-          <String, Object?>{'next_due_on': due == null ? null : _dateKey(due)},
+          <String, Object?>{'next_due_on': next, 'next_due_amount': null},
           where: 'id = ?',
           whereArgs: <Object?>[charge.id],
         );
-        pendingWrites++;
+        if (batch.length >= _postingWriteBatchSize) await flush();
       }
-      await batch.commit(noResult: true);
+      if (batch.length > 0) await flush();
       // Advanced cursors leave the indexed range, so no offset is needed.
       if (rows.length < _postingSeriesBatchSize) return;
     }

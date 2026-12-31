@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../halo/halo.dart';
 import '../halo/status_announcement.dart';
 import '../l10n/l10n.dart';
+import 'currency_scope.dart';
 import 'edit_payment_page.dart';
 import 'expense_icon.dart';
 import 'installment_schedule_view.dart';
@@ -192,10 +193,7 @@ class _InstallmentDetailPageState
               ),
               PaymentProperty(
                 label: strings.purchaseTotal,
-                value: formatPaymentAmount(
-                  BigInt.from(schedule.totalCents),
-                  locale,
-                ),
+                value: context.money(BigInt.from(schedule.totalCents)),
               ),
               PaymentProperty(
                 label: strings.installmentCount,
@@ -221,7 +219,8 @@ class _InstallmentDetailPageState
   }
 }
 
-abstract class _DeletableDetailState<T extends StatefulWidget> extends State<T> {
+abstract class _DeletableDetailState<T extends StatefulWidget>
+    extends State<T> {
   final _titleFocus = FocusNode(debugLabel: 'payment-detail-title');
   final _deleteErrorKey = GlobalKey();
   bool _deleting = false;
@@ -625,10 +624,7 @@ class _DetailContent extends StatelessWidget {
               const SizedBox(width: 10),
               Flexible(
                 child: ShelfAmount(
-                  text: formatPaymentAmount(
-                    BigInt.from(expense.amountCents),
-                    Localizations.localeOf(context),
-                  ),
+                  text: context.money(BigInt.from(expense.amountCents)),
                   style: HaloTypography.detailTotal(
                     context,
                     HaloColors.of(context),

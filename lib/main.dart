@@ -6,12 +6,15 @@ import 'halo/halo.dart';
 import 'l10n/app_language.dart';
 import 'l10n/l10n.dart';
 import 'payments/add_payment_page.dart';
+import 'payments/currency.dart';
+import 'payments/currency_scope.dart';
 import 'payments/dashboard_icons.dart';
 import 'payments/payment.dart';
 import 'payments/payment_detail_page.dart';
 import 'payments/payment_format.dart';
 import 'payments/payment_store.dart';
 import 'payments/payments_home.dart';
+import 'settings/currency_page.dart';
 import 'settings/settings_page.dart';
 import 'settings/sources_page.dart';
 
@@ -40,17 +43,20 @@ class MainApp extends StatefulWidget {
     required this.openStore,
     this.now = DateTime.now,
     this.dashboardIconsClient,
+    this.fxProvider = const EcbProvider(),
   });
 
   final PaymentStoreOpener openStore;
   final DateTime Function() now;
   final DashboardIconsClient? dashboardIconsClient;
+  final FxProvider fxProvider;
 
   @override
   State<MainApp> createState() => _MainAppState();
 }
 
 class _MainAppState extends State<MainApp> {
+  final _currency = ValueNotifier(LedgerCurrency.eur);
   final _language = ValueNotifier<AppLanguage>(AppLanguage.system);
   final ValueNotifier<ThemeMode> _themeMode = ValueNotifier<ThemeMode>(
     ThemeMode.system,
@@ -58,6 +64,7 @@ class _MainAppState extends State<MainApp> {
 
   @override
   void dispose() {
+    _currency.dispose();
     _language.dispose();
     _themeMode.dispose();
     super.dispose();
@@ -123,6 +130,7 @@ class _MainAppState extends State<MainApp> {
               ),
             );
           },
+          onCurrencyLoaded: (currency) => _currency.value = currency,
           onLanguageLoaded: (language) => _language.value = language,
           onThemeLoaded: (mode) => _themeMode.value = mode,
           onOpenSettings: (store, preferences, onCommit, commitLimit) =>
@@ -140,6 +148,20 @@ class _MainAppState extends State<MainApp> {
                     onAddOnLeftCommit: store.setAddOnLeft,
                     readDefaultLimit: store.readDefaultLimit,
                     onDefaultLimitCommit: commitLimit,
+                    onOpenCurrency: () => Navigator.of(context).push<void>(
+                      MaterialPageRoute<void>(
+                        builder: (_) => CurrencyPage(
+                          preview: (target) => store.previewCurrency(
+                            target,
+                            provider: widget.fxProvider,
+                          ),
+                          apply: (preview) async {
+                            await store.applyCurrency(preview);
+                            if (mounted) _currency.value = preview.to;
+                          },
+                        ),
+                      ),
+                    ),
                     onOpenSources: () => Navigator.of(context).push<void>(
                       MaterialPageRoute<void>(
                         builder: (_) => SourcesPage(
@@ -167,6 +189,12 @@ class _MainAppState extends State<MainApp> {
               darkTheme: HaloTheme.dark,
               themeMode: themeMode,
               themeAnimationDuration: Duration.zero,
+              builder: (_, child) => ValueListenableBuilder<LedgerCurrency>(
+                valueListenable: _currency,
+                child: child,
+                builder: (_, currency, navigator) =>
+                    CurrencyScope(currency: currency, child: navigator!),
+              ),
               home: home,
             ),
           ),
