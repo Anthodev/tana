@@ -125,7 +125,7 @@ class _MainAppState extends State<MainApp> {
           },
           onLanguageLoaded: (language) => _language.value = language,
           onThemeLoaded: (mode) => _themeMode.value = mode,
-          onOpenSettings: (store, preferences, onCommit) =>
+          onOpenSettings: (store, preferences, onCommit, commitLimit) =>
               Navigator.of(context).push<void>(
                 MaterialPageRoute<void>(
                   builder: (context) => SettingsPage(
@@ -138,6 +138,8 @@ class _MainAppState extends State<MainApp> {
                     onThemeCommit: (mode) => _commitTheme(store, mode),
                     readAddOnLeft: store.readAddOnLeft,
                     onAddOnLeftCommit: store.setAddOnLeft,
+                    readDefaultLimit: store.readDefaultLimit,
+                    onDefaultLimitCommit: commitLimit,
                     onOpenSources: () => Navigator.of(context).push<void>(
                       MaterialPageRoute<void>(
                         builder: (_) => SourcesPage(

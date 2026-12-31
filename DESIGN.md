@@ -6,11 +6,11 @@ Normative specification for the **Shelf** visual direction in the tana mobile ap
 
 **Status.** Shelf is the accepted visual direction, validated in light and dark themes on the mobile surface.
 
-**In scope.** The visual migration of the existing app to Shelf: Home (including the calendar cabinet and the add FAB), Day, Detail, Add, Edit, the recurring-entry actions, installment purchases (§3.8–§3.9, §4), Settings (including the add-button position), and the Sources catalog, source editor, logo picker, and logo credits. Shared tokens, materials, accessibility rules, motion, and the Flutter translation rules in §11 are in scope. Business flows, labels, totals semantics, and persistence contracts in §3–§4 MUST be preserved.
+**In scope.** The visual migration of the existing app to Shelf: Home (including the calendar cabinet and the add FAB), Day, Detail, Add, Edit, the recurring-entry actions, installment purchases (§3.8–§3.9, §4), Settings (including the add-button position), optional spending limits (§3.12), and the Sources catalog, source editor, logo picker, and logo credits. Shared tokens, materials, accessibility rules, motion, and the Flutter translation rules in §11 are in scope. Business flows, labels, totals semantics, and persistence contracts in §3–§4 MUST be preserved.
 
 **Languages.** Android supports French and English throughout Shelf, including empty states, errors, dialogs, dates, and accessibility announcements. French examples below specify the French interface.
 
-**Out of scope.** Software architecture, persistence internals, sync, limits and currency conversion (§13). This specification adopts installments (#15) and the date split (#16) with the controls and summary defined below, not the prototype's extra toggle or third amount.
+**Out of scope.** Software architecture, persistence internals, sync, budget planning, notifications and currency conversion (§13). This specification adopts installments (#15), the date split (#16) and optional spending limits (#17) with the controls and summary defined below, not the prototype's extra toggle or third amount.
 
 **Prototype.** Local-only and git-ignored: `docs/prototypes/tana-mobile.html`. It may be absent from a fresh clone; this document is the self-contained, normative source of truth. It is a mobile, single-surface prototype: no desktop frame, no variant selector, and no theme or preorder URL parameters. Only the calendar view may appear in its URL (`?month=YYYY-MM`, `?view=month`), and that mechanism is prototype-only (§12). Verification views: 390×844 and 320×640, light and dark, including the compact adjustments at ≤365 px width (§7). Check focus order, visible focus, Enter/Space activation, no horizontal scrolling, and a local `file://` load.
 
@@ -33,7 +33,7 @@ The 棚-inspired wordmark mark is the only signature. There is no seigaiha, no w
 Fixed vertical order:
 
 1. **Season band**: header, month navigation, calendar cabinet.
-2. **Summary base**: one monthly total or two date rows, inclusion note below.
+2. **Summary base**: one monthly total or two date rows, the inclusion note, and the compact month-limit trailing under the relevant amount (§3.12).
 3. **"À recevoir"**: two-digit counter, then one row per preorder due in the month.
 4. **"Dépenses"**: counter, then one row per non-preorder movement in the month.
 
@@ -43,7 +43,7 @@ The list order is fixed. The season band and summary base sit above the lists on
 
 **Month navigation.** Symmetrical: identical 44 × 44 px chevron buttons (23 px icon, stroke width 2) flank the centered month title in a space-between row, so the title stays centered. Labels are `Mois précédent` and `Mois suivant`; the icons are mirrored left/right pairs. The previous chevron is disabled at `0001-01` and the next at `9999-12`, matching the Flutter date picker. The narrower `1900-01` to `2100-12` range applies only to the web demo. The title is a live, focusable heading (`Décembre 2026`, first letter capitalized, year rendered smaller and lighter — §6). Changing month keeps focus on the activated chevron.
 
-**Summary base.** A mixed paper/wall panel (§5.2) spanning the content width. The single row shows `Total du mois` left and the total right, in drawn numerals (§6.3). In the current month, assistive technology additionally hears ` en cours` appended to the label. In split mode two equally prominent rows, `À ce jour` then `À venir`, 4 dp apart, replace this row entirely. Announce each label and amount together once, including zero, with `Mois en cours` on the first row only for the current month. While loading, show one loading message instead of provisional zeros. Each amount shrinks independently for long values and wraps without truncation (§6). One note below reads `Précommandes du mois incluses.` or `Précommandes du mois exclues.` (§4, §3.6).
+**Summary base.** A mixed paper/wall panel (§5.2) spanning the content width. The single row shows `Total du mois` left and the total right, in drawn numerals (§6.3). In the current month, assistive technology additionally hears ` en cours` appended to the label. In split mode two equally prominent rows, `À ce jour` then `À venir`, 4 dp apart, replace this row entirely. Announce each label and amount together once, including zero, with `Mois en cours` on the first row only for the current month. While loading, show one loading message instead of provisional zeros. Each amount shrinks independently for long values and wraps without truncation (§6). One note below reads `Précommandes du mois incluses.` or `Précommandes du mois exclues.` (§4, §3.6). At the right under the amounts sits the compact month-limit trailing or unset action (§3.12) — on that note's line for a single total, immediately beneath `À ce jour` in split mode — and the whole summary is the limit button, so a limit never adds a row of its own.
 
 ### 3.2 Calendar cabinet
 
@@ -97,8 +97,9 @@ Dedicated screen reached from the header pill, with `Retour` at the top (§8.2).
 1. **Thème** (fieldset legend): `Suivre le système ou forcer un mode.`, then a three-choice segment `Système` / `Clair` / `Sombre` (§8.3).
 2. **Position du bouton d'ajout**: a two-choice segment `Gauche` / `Droite` (§3.4, §8.3).
 3. **Affichage du total**: `Les précommandes restent visibles dans « À recevoir ».`, then three stacked radio choices: `Avec précommandes`, `Sans précommandes`, `À ce jour et à venir`. The first two set the inclusion rule. The third retains it and shows the corresponding live summary note followed by `Pour changer cette règle, choisissez d’abord le total avec ou sans précommandes.` Both choices survive relaunch. Keep the saved radio selected until a write succeeds; on failure announce the error and restore focus to that radio.
-4. **Sources** row: a full-width line row (§8.2) opening the catalog (§3.9).
-5. **Langue** / **Language**: `Système` / `Français` / `English`, without a description. Only `Système` becomes `System` in English.
+4. **Plafond mensuel par défaut**: a line row showing the saved amount or `Aucun plafond`, opening the default editor (§3.12).
+5. **Sources** row: a full-width line row (§8.2) opening the catalog (§3.11).
+6. **Langue** / **Language**: `Système` / `Français` / `English`, without a description. Only `Système` becomes `System` in English.
 
 New and upgraded installations start on System. Use the first French or English language in Android preference order, regardless of region, or French if none matches or the list is unavailable. Use `fr-FR` and `en-GB` respectively. Save the choice, not the resolved language. An explicit choice ignores device changes; returning to System uses the current list.
 
@@ -209,11 +210,19 @@ The logo picker is titled `Choisir un logo`, with a `Rechercher` search field (f
 
 `Crédits des logos` stays reachable from the picker and shows: logos identify their services and imply no affiliation with or endorsement of tana; the bundled original PNGs are reproduced without modification; and the per-mark credits with links (Debian Open Use Logo, © 1999 Software in the Public Interest, Inc., CC BY-SA 3.0; Jellyfin, CC BY-SA 4.0). Returning restores focus to the search field with the query intact. A saved logo is decorative and appears in the source catalog, both Add source pickers, the selected payment-source control, and entry rows. Downloaded images are kept on the device and shared by sources using the same logo. Removing the last reference deletes the image; displaying a saved logo never requires the network, and a source whose logo is unavailable remains usable by name.
 
+### 3.12 Optional spending limits
+
+Whenever the displayed month has loaded, even on an empty ledger with no limit, the summary amounts and note line form one `Plafond du mois` button with a minimum 44 px target and the standard visible focus ring; there is no separate limit row. A saved limit shows only a compact muted trailing `/ <limit>` in ordinary tabular text, right-aligned under the amount it compares with — `/ 1 500 €` in French, `/ €1,500` in English — with a zero fraction omitted and nonzero cents kept exact. For a single total it shares the inclusion note's line when it fits and drops below the note, still right-aligned, when it does not; in split mode it sits immediately beneath the `À ce jour` amount, before `À venir`, and the inclusion note remains the last line. When that displayed amount differs from the eligible spend, the trailing instead names that spend with its qualifier, `À ce jour · <eligible> / <limit>`. At equality or above, `Plafond atteint` or `Plafond dépassé` follows on the same trailing line. Without a limit, a small muted `Plafond du mois` label and chevron sit in the trailing's place (on the note's line, in split mode included). This action edits only the displayed year and month, captured when opened, even if the device date changes.
+
+Both entry points open a secondary screen with Retour, the scope (Réglages or the formatted month), the corresponding title, a short explanation, the standing amount if the month has one to fall back to, a focused `Montant (€)` field and `Enregistrer`. Prefill the applicable value when present. Require positive cents (§4); a blank field is invalid, not a deletion. When this scope has a saved limit, also offer `Retirer le plafond`, or `Rétablir le plafond par défaut` for an override with a standing limit. Back discards the draft. A failed write keeps the draft for retry and announces `Impossible d’enregistrer la préférence.` Success returns to the opener and updates its value.
+
 ## 4. Total and preorder semantics
 
 - The month total adds one-off expenses in the month, recurring dues, the single installment due in the month of each installment purchase (§3.9), and, **by default, preorders whose release date falls in the month**.
 - The default is one total with preorders. Exclusion removes preorders from the calculation without removing them from "À recevoir" or changing its counter. A day with only excluded entries reads `Hors total` (§3.2).
 - Split only the displayed month's included entries by civil date: through today inclusive, then strictly later. Use each dated amount, not the purchase price or current subscription rate. This does not indicate payment status. Reevaluate today at midnight and on resume, even for a pinned month.
+- Spending limits start unset. A saved override takes precedence over the live default for that year and month only. Removing the override restores the current default, if any; changing or removing the default never changes overrides. Both scopes persist independently across relaunch.
+- Compare the applicable limit with expenses dated in the displayed month **through today inclusive, always excluding preorders**, regardless of summary preferences. Use the same dated amounts as the split, including each due recurring occurrence and installment once; the numerator is zero in future months. The comparison is informational only: it never changes totals or prevents adding or editing any entry.
 - A preorder from another month appears in neither the list nor the total.
 - A monthly recurring item starts at its first charge and is then due every month, on the day of that first charge, clamped to the last day of the month when necessary.
 - A yearly recurring item is due only in its anniversary month.
@@ -406,7 +415,7 @@ All buttons are flexible, centered (9 px gap), 12 px radius unless stated, `touc
 - **Danger**: transparent background, `--danger` text; same geometry. Used for `Supprimer`, `Supprimer l’achat`, `Arrêter la récurrence`, editor `Annuler`. In dialogs it is the destructive action. The `Mensualités` choice row (§3.9) follows the Choice row geometry with the bag icon.
 - **Accent text**: transparent background, `--accent` text (`Retirer la source`, source `Supprimer`, back arrow label).
 - **Choice row**: `--shade`, left-aligned, min-height 78 px, 17 px font, 24 px leading `--day` icon, 17 px trailing chevron in `--muted` pushed to the right edge.
-- **Line row**: full width, left-aligned, min-height 64 px, no radius, 1 px `--line` bottom border; label flexes, the small right-hand note (`--muted`, max-width 44%) sits before a 17 px chevron. Used for Settings rows and logo results.
+- **Line row**: full width, left-aligned, min-height 64 px, no radius, 1 px `--line` bottom border; label flexes, the small right-hand note (`--muted`, max-width 44%) sits before a 17 px chevron. Used for Settings rows and logo results. For a spending limit, the Home summary itself is the button (§3.12): muted compact trailing text on the summary surface shares the inclusion note's line when it fits, drops below it right-aligned when it does not, and in split mode sits immediately beneath `À ce jour`, with a 44 px minimum target from the summary it sits in.
 - **Icon button**: minimum 44 × 44 px, icon only, with an explicit accessible label (Réglages pill, month chevrons, favorite stars).
 - **Hover** (fine pointers only): background `--wash`, text to `--ink`. **Pressed/active**: background `--wash`, text to `--accent`. Calendar objects and the FAB scale instead (§10). List rows follow the same hover/press treatment with no radius change.
 
@@ -461,7 +470,7 @@ A saved image that fails to load is removed and the substitute icon shows; the s
 | arrows (`sub`) | Subscription type |
 | shelf mark (27 px) | Wordmark — two shelf lines with brackets |
 
-All icons are decorative (`aria-hidden`); their buttons carry explicit labels. No installment-bars icon is introduced (§8.4); the future-demonstration limit flag remains out of scope (§13).
+All icons are decorative (`aria-hidden`); their buttons carry explicit labels. No installment-bars icon is introduced (§8.4); the unset limit affordance uses the existing chevron rather than a flag.
 
 ### 8.7 Dialogs and announcements
 
@@ -470,7 +479,7 @@ All icons are decorative (`aria-hidden`); their buttons carry explicit labels. N
 
 ### 8.8 Focus
 
-On every screen change, focus moves to the screen's `h1` (heading, `tabindex="-1"`, no visible ring unless the keyboard modality is active), except: Name, Amount, the Mensualités count step, and the logo search focus their first field; dialogs focus `Annuler`. Back restores the opener's focus and scroll position. Month changes keep focus on the chevron; `Mois en cours` focuses the month heading; deleting a source or toggling a favorite focuses `Créer une source`; saving a correction returns focus to the Detail title; cancelling the purchase-deletion confirmation returns focus to the installment Detail title.
+On every screen change, focus moves to the screen's `h1` (heading, `tabindex="-1"`, no visible ring unless the keyboard modality is active), except: Name, Amount, the Mensualités count step, spending limit editors and the logo search focus their first field; dialogs focus `Annuler`. Back restores the opener's focus and scroll position. Month changes keep focus on the chevron; `Mois en cours` focuses the month heading; deleting a source or toggling a favorite focuses `Créer une source`; saving a correction returns focus to the Detail title; cancelling the purchase-deletion confirmation returns focus to the installment Detail title.
 
 Visible focus is a 3 px `--focus` outline with 2 px offset on every control (and on segment labels via their radio). Focus MUST NOT be removed or replaced by a color change alone. The header Réglages pill, chevrons, stars, and switches are all keyboard-operable with visible rings, including inside the dialog.
 
@@ -513,6 +522,7 @@ Under `prefers-reduced-motion: reduce`, month changes, expansion, saves, and tog
 - Each preorder row exposes the full date to assistive technology (`Sortie le 8 décembre 2026`); the visible date text is hidden from it. Expense rows expose full dates in their labels. An installment row additionally exposes `Mensualité n/m` in place of the movement type, with the due's amount — the purchase total is never announced as the row amount.
 - Calendar day buttons carry the composed label of §3.2 (date, every entry's `Type · name` — `Mensualité n/m · name` for an installment, in the §3.2 same-day order — daily total or `Hors total`); objects, numerals, and badges are decorative. Today is exposed as `aria-current="date"`. The weekday header is `aria-hidden`. The cabinet group is labelled `Total par jour`; the month nav is labelled `Mois`; the month heading is a polite live region.
 - Each `Échéancier` row is read as one grouped label (`Mensualité n/m`, long date, amount) with no duplicated fragments; rows are read-only. In Detail, the consulted due's row carries selected semantics in addition to its weight — never color alone (§3.8–§3.9). The schedule heading is `Échéancier` in both the wizard preview and Detail.
+- The month limit is one button over the whole summary. Its spoken label reads the displayed label and amount(s), the inclusion note, `Plafond du mois`, and, when set, the scope `À ce jour, hors précommandes` with both full amounts and any reached/exceeded status together, without relying on color. The visible trailing stays compact (zero fractions omitted), sits beneath `À ce jour` in split mode, and stays right-aligned when it wraps; amounts wrap without clipping at either reference width.
 - Drawn numerals never replace text: the localized string is present for assistive technology and copying (§6.3).
 - Chevrons and icons are decorative (`aria-hidden`). Source logos are decorative. Search status is announced politely without moving focus out of the query field. Source-row actions include the source name in their accessible labels. Each favorite star is one keyboard-operable toggle button with pressed state and the `Ajouter …` / `Retirer …` labels of §3.11.
 - The icon-only settings pill has an explicit label (`Réglages` / `Settings`). Theme, FAB position and language are separate named radio groups, even when two choices read `System`. Switches carry their full label including the hint text.
@@ -564,7 +574,7 @@ The target is the existing Flutter app on phones. The prototype is HTML; this se
 
 ### 11.5 What does not change
 
-Storage, entry/source models, recurrence math, total computation, and the Settings persistence contract are untouched by this migration. The only new persisted value is the FAB side (`Gauche`/`Droite`, default right, §3.4). Demo data, the demo storage key, and prototype URL state (§12) never enter the app.
+Existing entries, sources, recurrence math, totals and saved preferences survive upgrades. Keep limits (§3.12) separate from the inclusion rule, date split and FAB side (`Gauche`/`Droite`, default right, §3.4). Demo data, the demo storage key, and prototype URL state (§12) never enter the app.
 
 ## 12. Prototype vs target
 
@@ -572,7 +582,7 @@ Reproduce:
 
 - The complete Shelf Home — season band, symmetric month row, calendar cabinet with shelves/objects/fold/swipe, summary base, FAB — in both themes;
 - Day, Detail, Add, Edit, recurring actions, Settings (including FAB position), Sources, logo picker, and credits with the §3 flows and the §8 controls;
-- The monthly summary, including same-month preorders by default, and the three display choices (§3.6).
+- The monthly summary, including same-month preorders by default, the three display choices (§3.6) and optional spending limits (§3.12).
 
 Do not reproduce (prototype-only):
 
@@ -584,19 +594,19 @@ Do not reproduce (prototype-only):
 
 ## 13. Future demos (out of scope for this migration)
 
-Two prototype features remain out of scope. Languages, installments and the date split are covered in §3–§4.
+Currency conversion remains out of scope. Languages, installments, the date split and spending limits are covered in §3–§4.
 
 | Demo | Prototype behavior (for reference only) | Target now |
 |---|---|---|
-| #17 Limits (plafonds) | Default and per-month limits, `Plafond du mois · spent / limit` line, downward dialogs, `Plafond mis à jour.` | No limits anywhere; nothing blocks a save for budget reasons |
 | #18 Currency conversion | `Devise` setting (EUR/USD/GBP/JPY), simulated reference rates, conversion review screen and history, per-date freezing | EUR only, formatted by language (§4); all amounts stay as stored |
 
-The prototype's limit line and conversion screens MUST NOT be transposed, and neither must the prototype's installment day-object: an installment due uses the Payment object (§8.4). If a future ticket adopts #17 or #18, §3–§9 must be amended in that change, not inferred from the demo.
+Use the limit editors in §3.12, not the prototype dialogs. Do not reproduce conversion screens or the prototype's installment day-object: an installment due uses the Payment object (§8.4). If a future ticket adopts #18, §3–§9 must be amended in that change, not inferred from the demo.
 
 ## 14. Acceptance checklist
 
 | Area | MUST pass |
 |---|---|
+| Spending limits | From an unset ledger open the month action, then set and change a default in Settings. Override a browsed month, relaunch, change and remove the default, and verify isolation across months and years. Clear an override with and without a default. Check the comparison through today, including recurring and installment dues once and excluding preorders and future dates in every display mode. Verify empty and future months, midnight, resume, invalid input, write failure and retry. Reach and exceed a limit and still add and edit entries. |
 | Split by date | Select each inclusion rule, then split and relaunch. Verify the retained rule, unchanged cards and count, two amounts summing to the previous total, no visible or announced grand total. Check past, future and empty months, midnight, resume, large amounts and both languages. |
 | Total and data | Default total = month one-offs + recurring dues + the single installment due in the month of each installment purchase + preorders releasing in the month. An installment purchase never adds its purchase total or several dues to one month: 100,00 € in 3 from 31 January 2027 contributes 33,33 €, then 33,33 €, then 33,34 € (whole remainder cents on the last only), nothing in April, and month-end clamping is from the original anchor (31 Jan → 28 Feb → 31 Mar). The inclusion rule never changes installment dues. Turning inclusion off removes preorders from the total and changes the note; "À recevoir" and its counter do not change; day labels switch affected totals to `Hors total`; turning it on restores the exact previous total. Other-month preorders appear in neither the list nor the total. Monthly items are counted every month from their first charge with end-of-month clamping; yearly items only in their anniversary month. Drawn and accessible totals match in both languages (§4). |
 | Language | Verify §3.6 after relaunch and on device language changes. Test both languages at both reference sizes in light and dark modes, including larger text, keyboard navigation, validation, failed saves, and retries. Names, icons, dates and cents must survive the switch unchanged. |
@@ -606,4 +616,4 @@ The prototype's limit line and conversion screens MUST NOT be transposed, and ne
 | History, pin, and swipe | Previous/next show only the selected month's rows and total, including future preorders. The heading announces changes, the arrows keep focus, and `Mois en cours` resets to the live month from the header row, collapses the calendar, and focuses the heading. The calendar month is labelled current to assistive technology even while pinned (clock decides, not the pin). Editing a future preorder's date refreshes its original displayed month. Recurring price changes and stops apply from the chosen date without rewriting past amounts. Correction changes only the selected past due and announces success; cancel does not write, and a failure can be retried with the same draft. A cabinet swipe (\|dx\| > 55 dp, dominant axis) acts exactly like the chevrons; vertical scroll and pinch are untouched. After relaunch Home starts on the live month, collapsed, and earlier months retain their dates, amounts, and saved source names. Installment dues likewise retain dates, amounts, name, and saved source across relaunch and source removal, contribute in past, current, and future months alike, and disappear from every month only when the whole purchase is deleted. |
 | Sources and logos | Opening the logo picker may fetch the Dashboard Icons catalog. Matching logos appear beside their names before selection; offscreen results are not all downloaded up front. The search text stays on-device, and viewing saved sources or choosing a source for an expense does not make network requests. Custom sources, chosen logos, and favorites survive relaunch in airplane mode, and a downloaded image is deleted only after its last reference is removed. Real logos render 30 dp in a 40 dp tile with the white-background rule (dark theme, or `debian-open-logo`); failures fall back to the §8.5 substitute icon and the source stays usable. Names and actions wrap at both reference widths with no horizontal scrolling. The star works without a logo and moves the row between sections without duplicating it. Both pickers show `Autre` first when available, then favorites, then remaining sources; custom alphabetical order and built-in order are retained within each group. Source cards share one size and retain full accessible labels for wrapped names. An empty query shows a prompt; a miss, catalog failure, or image download failure still permits saving without a logo. Credits remain reachable with the bundled-mark attributions. Cancelling the editor does not write; returning from the picker without a selection preserves the draft. Changing favorites, replacing or removing a logo, or deleting a source does not change saved fiches, source labels, dates, or totals. |
 | Visual, motion, and Flutter surface | Light and dark tokens from §5.1 are used without substitution; calendar objects use their fixed fills in both themes. The season gradient, summary base mix, shelf boards, and secondary gradient are reproduced; no motif sits in front of content and there is no glass or card shadow. Buttons have resting, hover (fine pointer), pressed, disabled (46%), and focus states; the FAB press scale, month-turn slide, placed settle, and switch transition vanish under reduced motion while swipe and fold keep working. Every touch target is at least 44 dp and safe areas are respected. Text contrast reaches 4.5:1 including hover/pressed, focus reaches 3:1 (in practice ≥7:1). At 320 dp and 390 dp there is no horizontal scrolling; the ≤365 dp compact rules apply. The Flutter surface matches this document dp-for-dp (§11): symmetric chevrons, scoped cabinet swipe, heading-focus navigation, custom-painted numerals/objects/icons, and dynamic system-bar color. Demo data, URL state, the desktop frame, and the bundled-only picker subset are absent from the target. |
-| Future demos absent | No default or monthly limits, or currency setting or conversion appear anywhere in the transposed app (§13). Languages (§3.6) and installments (§3–§4 and §8–§9) appear only as specified in this document: installments reuse the payment object and bag icon, with no installment day-object or bars icon transposed from the prototype. EUR only, formatted by language (§4). |
+| Future demos absent | No currency setting or conversion appears anywhere in the transposed app (§13). Languages (§3.6) and installments (§3–§4 and §8–§9) appear only as specified in this document: installments reuse the payment object and bag icon, with no installment day-object or bars icon transposed from the prototype. EUR only, formatted by language (§4). |

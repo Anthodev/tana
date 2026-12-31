@@ -15,6 +15,7 @@ import 'package:tana/l10n/app_language.dart';
 import 'package:tana/payments/dashboard_icons.dart';
 import 'package:tana/payments/expense_icon.dart';
 import 'package:tana/payments/expense_source.dart';
+import 'package:tana/payments/installment.dart';
 import 'package:tana/payments/payment_format.dart';
 import 'package:tana/payments/payment_page_parts.dart';
 import 'package:tana/payments/payment_store.dart';
@@ -144,6 +145,250 @@ void main() {
   _localizedEntriesTests();
   _localizedServicesTests();
   _localizedLayoutTests();
+
+  _flowTest('spending limit settings, override and removal across launches', (
+    app,
+  ) async {
+    const defaultLimit = 'Plafond mensuel par défaut';
+    const monthLimit = 'Plafond du mois';
+    await app.tap(monthLimit);
+    await app.enter('0');
+    await app.tap('Enregistrer');
+    expect(find.text('Indiquez un montant supérieur à zéro.'), findsOneWidget);
+    await app.systemBack();
+    await app.tap('Réglages');
+    await app.tap(defaultLimit);
+    expect(app.input.focusNode.hasPrimaryFocus, isTrue);
+    await app.enter('10,50');
+    await app.tap('Enregistrer');
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'settings-limit');
+    await app.tap('Retour');
+    await app.waitFor(find.text('/ 10,50\u00a0€'));
+
+    await app.stepMonth('Mois suivant');
+    await app.tap(monthLimit);
+    expect(find.text('Janvier 2027'), findsOneWidget);
+    await app.enter('20');
+    await app.tap('Enregistrer');
+    await app.waitFor(find.text('/ 20\u00a0€'));
+    await app.tap('Réglages');
+    await app.tap(defaultLimit);
+    expect(app.input.controller.text, '10,50');
+    await app.enter('15');
+    await app.tap('Enregistrer');
+    await app.tap('Retour');
+    expect(find.text('/ 20\u00a0€'), findsOneWidget);
+    await app.relaunch();
+    expect(find.text('/ 15\u00a0€'), findsOneWidget);
+    await app.stepMonth('Mois suivant');
+    await app.waitFor(find.text('/ 20\u00a0€'));
+    await app.tap(monthLimit);
+    expect(app.input.controller.text, '20,00');
+    await app.tap('Rétablir le plafond par défaut');
+    await app.waitFor(find.text('/ 15\u00a0€'));
+    await app.tap('Réglages');
+    await app.tap(defaultLimit);
+    await app.tap('Retirer le plafond');
+    await app.tap('Retour');
+    await app.relaunch();
+    expect(find.text(monthLimit), findsOneWidget);
+    expect(find.textContaining('€ / '), findsNothing);
+  });
+
+  _flowTest(
+    'spending limit never blocks adding or editing at or over the limit',
+    (app) async {
+      await app.tap('Plafond du mois');
+      await app.enter('2');
+      await app.tap('Enregistrer');
+      await app.recap('Café', '2');
+      await app.save();
+      await app.waitFor(find.text('Plafond atteint'));
+      await app.recap('Thé', '1');
+      await app.save();
+      await app.waitFor(find.text('Plafond dépassé'));
+      expect(find.text('/ 2\u00a0€'), findsOneWidget);
+      await app.tap('Café');
+      await app.tap('Modifier');
+      await app.tester.enterText(app.editAmount, '4,01');
+      await app.saveEdit();
+      await app.tap('Retour');
+      await app.waitFor(find.text('5,01\u00a0€'));
+      expect(find.text('/ 2\u00a0€'), findsOneWidget);
+      await app.tap('Plafond du mois');
+      await app.tap('Retirer le plafond');
+      await app.waitForGone(find.text('Plafond dépassé'));
+    },
+  );
+
+  _flowTest(
+    'spending limit counts dated dues once, not preorders or future entries',
+    (app) async {
+      app.tester.view.physicalSize = const Size(320, 640);
+      await app.tester.pumpAndSettle();
+      // Displayed to-date includes the preorder, so the trailing names the
+      // eligible spend explicitly instead of the bare '/ limit'.
+      expect(find.text('To date · €6 / €6'), findsOneWidget);
+      expect(find.text('Limit reached'), findsOneWidget);
+      // In split mode the trailing sits immediately beneath the to-date
+      // amount, right-aligned with it, and above the upcoming row.
+      final toDateRect = app.tester.getRect(find.text('€10.00'));
+      final trailingRect = app.tester.getRect(find.text('To date · €6 / €6'));
+      final statusRect = app.tester.getRect(find.text('Limit reached'));
+      final upcomingRect = app.tester.getRect(find.text('Upcoming'));
+      expect(trailingRect.top, greaterThanOrEqualTo(toDateRect.bottom - 1));
+      expect(statusRect.bottom, lessThanOrEqualTo(upcomingRect.top + 1));
+      expect(statusRect.right, closeTo(toDateRect.right, 2));
+      final limitButton = find.bySemanticsLabel(RegExp('Limit for this month'));
+      expect(app.tester.getSize(limitButton).height, greaterThanOrEqualTo(44));
+      final label = app.tester
+          .getSemantics(limitButton)
+          .getSemanticsData()
+          .label;
+      expect(label, contains('€6.00 / €6.00'));
+      expect(label, contains('To date, excluding preorders'));
+      expect(label, contains('Limit reached'));
+      expect(label, contains('€10.00')); // displayed split to-date
+      expect(find.text('€10.00'), findsOneWidget); // split includes preorder
+      await app.stepMonth('Next month');
+      await app.waitFor(find.text('/ €6'));
+      // The bare trailing keeps the same place under the to-date amount.
+      final bareRect = app.tester.getRect(find.text('/ €6'));
+      final januaryToDateRect = app.tester.getRect(find.text('€0.00'));
+      expect(bareRect.top, greaterThanOrEqualTo(januaryToDateRect.bottom - 1));
+      expect(
+        bareRect.bottom,
+        lessThanOrEqualTo(app.tester.getRect(find.text('Upcoming')).top + 1),
+      );
+      expect(bareRect.right, closeTo(januaryToDateRect.right, 2));
+      expect(find.text('Limit reached'), findsNothing);
+      expect(find.text('To date · €6 / €6'), findsNothing);
+      await app.stepMonth('Previous month');
+      await app.waitFor(find.text('To date · €6 / €6'));
+      app.now = DateTime(2026, 12, 13);
+      app.tester.binding.handleAppLifecycleStateChanged(
+        AppLifecycleState.paused,
+      );
+      app.tester.binding.handleAppLifecycleStateChanged(
+        AppLifecycleState.resumed,
+      );
+      await app.waitFor(find.text('To date · €11 / €6'));
+      expect(find.text('Limit exceeded'), findsOneWidget);
+    },
+    locales: const [Locale('en')],
+    expectedSection: 'Expenses',
+    seed: (store) async {
+      await store.setSpendingLimit(600);
+      await store.setLedgerPreferences((
+        includePreorders: true,
+        splitTotal: true,
+      ));
+      await store.addRecurringCharge(
+        kind: RecurringKind.subscription,
+        name: 'Monthly',
+        amountCents: 100,
+        cadence: RecurrenceCadence.monthly,
+        firstChargeOn: DateTime.utc(2026, 11, 11),
+      );
+      await store.addInstallmentPurchase(
+        name: 'Purchase',
+        schedule: InstallmentSchedule(
+          totalCents: 600,
+          count: 3,
+          firstPaymentOn: DateTime.utc(2026, 12, 12),
+        ),
+      );
+      await store.addPayment(
+        name: 'Today',
+        amountCents: 300,
+        date: DateTime.utc(2026, 12, 12),
+      );
+      await store.addPayment(
+        name: 'Preorder',
+        amountCents: 400,
+        date: DateTime.utc(2026, 12, 10),
+        isPreorder: true,
+      );
+      await store.addPayment(
+        name: 'Later',
+        amountCents: 500,
+        date: DateTime.utc(2026, 12, 13),
+      );
+    },
+  );
+
+  _flowTest('spending limit editor keeps its original month across midnight', (
+    app,
+  ) async {
+    app.now = DateTime(2026, 12, 31, 23, 59);
+    app.tester.binding.handleAppLifecycleStateChanged(
+      AppLifecycleState.resumed,
+    );
+    await app.tap('Plafond du mois');
+    await app.enter('12.34');
+    app.now = DateTime(2027, 1, 1);
+    await app.tester.pump(const Duration(minutes: 1));
+    expect(find.text('Décembre 2026'), findsOneWidget);
+    expect(app.input.controller.text, '12.34');
+    await app.tap('Enregistrer');
+    await app.waitFor(find.text('Janvier 2027'));
+    expect(find.textContaining('€ / '), findsNothing);
+    await app.stepMonth('Mois précédent');
+    await app.waitFor(find.text('/ 12,34\u00a0€'));
+  });
+
+  _flowTest('spending limit write failure keeps draft for retry', (app) async {
+    await app.execute('''
+      CREATE TRIGGER reject_limit BEFORE INSERT ON spending_limits
+      BEGIN SELECT RAISE(ABORT, 'blocked'); END
+    ''');
+    await app.tap('Plafond du mois');
+    await app.enter('123,45');
+    await app.tap('Enregistrer');
+    await app.waitFor(find.text('Impossible d’enregistrer la préférence.'));
+    expect(app.input.controller.text, '123,45');
+    await app.execute('DROP TRIGGER reject_limit');
+    await app.tap('Enregistrer');
+    await app.waitFor(find.text('/ 123,45\u00a0€'));
+  });
+
+  _flowTest(
+    'spending limit trailing names eligible spend when the total differs',
+    (app) async {
+      // Non-split total includes a future due the eligible spend excludes.
+      expect(find.text('À ce jour · 3\u00a0€ / 10\u00a0€'), findsOneWidget);
+      final label = app.tester
+          .getSemantics(find.bySemanticsLabel(RegExp('Plafond du mois')))
+          .getSemanticsData()
+          .label;
+      expect(
+        label,
+        contains('À ce jour, hors précommandes : 3,00\u00a0€ / 10,00\u00a0€'),
+      );
+      expect(label, contains('Total du mois en cours 7,00\u00a0€'));
+      expect(
+        app.tester
+            .getSize(find.bySemanticsLabel(RegExp('Plafond du mois')))
+            .height,
+        greaterThanOrEqualTo(44),
+      );
+      await app.tap('Plafond du mois');
+      expect(app.input.controller.text, '10,00');
+    },
+    seed: (store) async {
+      await store.setSpendingLimit(1000);
+      await store.addPayment(
+        name: 'Today',
+        amountCents: 300,
+        date: DateTime.utc(2026, 12, 12),
+      );
+      await store.addPayment(
+        name: 'Later',
+        amountCents: 400,
+        date: DateTime.utc(2026, 12, 20),
+      );
+    },
+  );
 
   for (final (locales, expected, section) in const [
     (
@@ -5058,6 +5303,9 @@ class _Flow {
       'Ajouter une dépense' => _addButton,
       'Réglages' => _settingsButton,
       'Settings' || 'Add an expense' => find.bySemanticsLabel(label),
+      'Plafond du mois' || 'Limit for this month' => find.bySemanticsLabel(
+        RegExp(RegExp.escape(label)),
+      ),
       _ => find.text(label),
     };
     await tester.ensureVisible(finder);
@@ -5177,7 +5425,10 @@ class _Flow {
   void expectFold(String amount) {
     expect(find.text('Décembre 2026').hitTestable(), findsOneWidget);
     expect(find.text('Total du mois').hitTestable(), findsOneWidget);
-    expect(find.bySemanticsLabel('Total du mois en cours'), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(RegExp('Total du mois en cours')),
+      findsOneWidget,
+    );
     expect(find.text(amount).hitTestable(), findsWidgets);
     expect(_addButton.hitTestable(), findsOneWidget);
   }

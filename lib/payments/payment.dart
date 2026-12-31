@@ -107,6 +107,8 @@ class MonthExpenses {
   MonthExpenses({
     required List<LedgerExpense> expenses,
     required List<Payment> preorders,
+    required this.defaultLimitCents,
+    required this.overrideLimitCents,
     required this._expenseSplit,
     required this._preorderSplit,
   }) : expenses = List<LedgerExpense>.unmodifiable(expenses),
@@ -114,6 +116,10 @@ class MonthExpenses {
 
   final List<LedgerExpense> expenses;
   final List<Payment> preorders;
+  final int? defaultLimitCents;
+  final int? overrideLimitCents;
+  int? get limitCents => overrideLimitCents ?? defaultLimitCents;
+
   final SplitTotal _expenseSplit;
   final SplitTotal _preorderSplit;
 
