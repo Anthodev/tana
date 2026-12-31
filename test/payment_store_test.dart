@@ -1172,6 +1172,86 @@ void main() {
     }
   });
 
+  test(
+    'v13 to v14 adds spending limits without rewriting entries or preferences',
+    () async {
+      const preferences = (includePreorders: false, splitTotal: true);
+      await store!.setLedgerPreferences(preferences);
+      await store!.addPayment(name: 'Café', amountCents: 160, date: clock);
+      await store!.close();
+      await _withRawLedger(databasePath, (raw) async {
+        await raw.execute('DROP TABLE spending_limits');
+        await raw.execute('PRAGMA user_version = 13');
+      }, readOnly: false);
+
+      store = await PaymentStore.open(
+        factory: databaseFactoryFfi,
+        path: databasePath,
+        now: () => clock,
+      );
+      final month = await store!.readMonth(clock);
+      expect(month.expenses.single.name, 'Café');
+      expect(month.limitCents, isNull);
+      expect(await store!.readLedgerPreferences(), preferences);
+      await store!.setSpendingLimit(200);
+      expect((await store!.readMonth(clock)).limitCents, 200);
+      await _withRawLedger(databasePath, (raw) async {
+        expect(await raw.getVersion(), 14);
+      });
+    },
+  );
+
+  test(
+    'spending limits persist by civil month, falling back to the live default',
+    () async {
+      Future<void> reopen() async {
+        await store!.close();
+        store = await PaymentStore.open(
+          factory: databaseFactoryFfi,
+          path: databasePath,
+          now: () => clock,
+        );
+      }
+
+      Future<int?> limit(DateTime month) async =>
+          (await store!.readMonth(month)).limitCents;
+
+      final december = DateTime.utc(2026, 12, 31);
+      final january = DateTime.utc(2027, 1);
+      expect(await limit(clock), isNull);
+      await store!.setSpendingLimit(100, month: december);
+      expect(await limit(january), isNull);
+      await store!.setSpendingLimit(200);
+      await store!.setSpendingLimit(300, month: clock);
+      await store!.setLedgerPreferences((
+        includePreorders: false,
+        splitTotal: true,
+      ));
+      await reopen();
+      await expectLater(store!.setSpendingLimit(0), throwsArgumentError);
+      await expectLater(
+        store!.setSpendingLimit(-1, month: clock),
+        throwsArgumentError,
+      );
+      expect(await limit(december), 300);
+      expect(await limit(january), 200);
+      expect(await limit(DateTime(2027, 12)), 200);
+      await store!.setSpendingLimit(null);
+      expect(await limit(clock), 300);
+      expect(await limit(january), isNull);
+      await store!.setSpendingLimit(400);
+      await store!.setSpendingLimit(null, month: december);
+      await reopen();
+      expect(await limit(clock), 400);
+      await store!.setSpendingLimit(500);
+      expect(await limit(clock), 500);
+      await store!.setSpendingLimit(null);
+      await reopen();
+      expect(await limit(clock), isNull);
+      expect(await limit(january), isNull);
+    },
+  );
+
   test('v12 ledgers migrate each ledger preference, then persist all four '
       'combinations independently', () async {
     for (final (legacyInclude, expectedInclude) in <(int?, bool)>[
@@ -1259,7 +1339,7 @@ void main() {
       );
       await migrated.close();
       await _withRawLedger(path, (raw) async {
-        expect(await raw.getVersion(), 13);
+        expect(await raw.getVersion(), 14);
       });
 
       migrated = await openMigrated();
@@ -1360,7 +1440,7 @@ void main() {
     await store!.close();
     store = null;
     await _withRawLedger(databasePath, (raw) async {
-      expect(await raw.getVersion(), 13);
+      expect(await raw.getVersion(), 14);
       expect(await _installmentRows(raw), [
         (
           purchase.id,
@@ -1447,7 +1527,7 @@ void main() {
       await legacy.close();
 
       await _withRawLedger(path, (raw) async {
-        expect(await raw.getVersion(), 13);
+        expect(await raw.getVersion(), 14);
         expect(await _installmentRows(raw), [
           (
             purchase.id,
@@ -3436,6 +3516,7 @@ END
 }
 
 Future<void> _restoreLegacyLedgerPreferences(Database raw) async {
+  await raw.execute('DROP TABLE spending_limits');
   await raw.execute(
     'ALTER TABLE ledger_preferences RENAME TO ledger_preferences_v13',
   );

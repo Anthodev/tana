@@ -55,11 +55,21 @@ void _localizedEntriesTests() {
         expect(find.bySemanticsLabel(row), findsOneWidget);
         expect(find.text(amount), findsNWidgets(2));
         expect(
-          find.bySemanticsLabel('Monthly total · Current month'),
+          find.bySemanticsLabel(
+            RegExp(RegExp.escape('Monthly total · Current month')),
+          ),
           findsOneWidget,
         );
         expect(
-          tester.getSemantics(find.text(amount).first).label,
+          tester
+              .getSemantics(
+                find.bySemanticsLabel(
+                  RegExp(
+                    'Monthly total · Current month ${RegExp.escape(amount)}',
+                  ),
+                ),
+              )
+              .label,
           contains(amount),
         );
         // Separators and currency are painted alongside the drawn digits.

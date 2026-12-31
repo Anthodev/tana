@@ -15,6 +15,7 @@ import 'payment_page_parts.dart';
 import 'payment_store.dart';
 import 'recurrence.dart';
 import 'shelf_figures.dart';
+import 'spending_limit_page.dart';
 
 part 'shelf_art.dart';
 part 'shelf_calendar.dart';
@@ -69,6 +70,7 @@ class PaymentsHomePage extends StatefulWidget {
     PaymentStore store,
     LedgerPreferences preferences,
     Future<void> Function(LedgerPreferences preferences) onCommit,
+    Future<void> Function(int?) onDefaultLimitCommit,
   )
   onOpenSettings;
 
@@ -94,7 +96,9 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
   FocusNode? _homeOpener;
   _RowReturn? _rowReturn;
   bool _dayOpen = false;
-  bool get _busy => _isAdding || _settingsOpen || _detailOpen || _dayOpen;
+  bool _limitOpen = false;
+  bool get _busy =>
+      _isAdding || _settingsOpen || _detailOpen || _dayOpen || _limitOpen;
   bool _detailOpen = false;
   bool _settingsOpen = false;
   bool _restoreSettingsFocus = false;
@@ -118,6 +122,7 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
   );
   final FocusNode _nextMonthFocus = FocusNode(debugLabel: 'home-next-month');
   final FocusNode _settingsFocus = FocusNode(debugLabel: 'home-settings');
+  final FocusNode _limitFocus = FocusNode(debugLabel: 'home-limit');
   bool _didRequestTitleFocus = false;
 
   @override
@@ -190,6 +195,7 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
     _previousMonthFocus.dispose();
     _nextMonthFocus.dispose();
     _settingsFocus.dispose();
+    _limitFocus.dispose();
     final store = _store;
     _store = null;
     if (store != null) {
@@ -526,6 +532,32 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
     }
   }
 
+  Future<void> _openLimit(DateTime month, MonthExpenses data) async {
+    final store = _store;
+    if (store == null || _busy || ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    _limitOpen = true;
+    _homeOpener = _limitFocus;
+    try {
+      // A day boundary or resume can change Home while this route is open.
+      final changed = await Navigator.of(context).push<bool>(
+        MaterialPageRoute(
+          builder: (_) => SpendingLimitPage(
+            month: month,
+            savedCents: data.overrideLimitCents,
+            fallbackCents: data.defaultLimitCents,
+            onCommit: (cents) => store.setSpendingLimit(cents, month: month),
+          ),
+        ),
+      );
+      if (mounted && changed == true) await _readMonth();
+    } finally {
+      _limitOpen = false;
+      if (mounted && _homeOpener != null) _scheduleFocusRestore();
+    }
+  }
+
   Future<void> _handleOpenSettings() async {
     final store = _store;
     if (store == null || _busy || ModalRoute.of(context)?.isCurrent != true) {
@@ -534,10 +566,18 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
     _settingsOpen = true;
     _restoreSettingsFocus = true;
     try {
-      await widget.onOpenSettings(store, _preferences, (preferences) async {
-        await store.setLedgerPreferences(preferences);
-        if (mounted) setState(() => _preferences = preferences);
-      });
+      await widget.onOpenSettings(
+        store,
+        _preferences,
+        (preferences) async {
+          await store.setLedgerPreferences(preferences);
+          if (mounted) setState(() => _preferences = preferences);
+        },
+        (cents) async {
+          await store.setSpendingLimit(cents);
+          if (mounted) unawaited(_readMonth());
+        },
+      );
     } finally {
       if (mounted) {
         setState(() => _catalogRevision++);
@@ -653,6 +693,10 @@ class _PaymentsHomePageState extends State<PaymentsHomePage>
                           data: data,
                           current: current,
                           preferences: _preferences,
+                          limitFocus: _limitFocus,
+                          onLimit: data == null
+                              ? null
+                              : () => _openLimit(month, data),
                           retry: failed ? _retry : null,
                         ),
                       ],
@@ -1031,12 +1075,174 @@ class _Summary extends StatelessWidget {
     required this.data,
     required this.current,
     required this.preferences,
+    required this.limitFocus,
+    required this.onLimit,
     required this.retry,
   });
   final MonthExpenses? data;
   final bool current;
   final LedgerPreferences preferences;
+  final FocusNode limitFocus;
+  final VoidCallback? onLimit;
   final VoidCallback? retry;
+
+  /// Exact amount without a zero fraction (`1 500 €` / `€1,500`), keeping
+  /// nonzero cents (`10,50 €` / `€10.50`).
+  String _compactAmount(BigInt cents, Locale locale) {
+    final full = formatPaymentAmount(cents, locale);
+    if (cents % BigInt.from(100) != BigInt.zero) return full;
+    return locale.languageCode == 'fr'
+        ? full.replaceFirst(',00', '')
+        : full.replaceFirst('.00', '');
+  }
+
+  double _textWidth(BuildContext context, String text, TextStyle style) {
+    return TextPainter.computeWidth(
+      text: TextSpan(text: text, style: style),
+      textScaler: MediaQuery.textScalerOf(context),
+      textDirection: Directionality.of(context),
+    );
+  }
+
+  /// The trailing group's segments: a saved limit's compact text (plus its
+  /// status), or the small muted unset action. [iconWidth] is the trailing
+  /// chevron of the unset action, 0 when there is none.
+  ({
+    List<({String text, TextStyle style})> segments,
+    double iconWidth,
+    double spacing,
+  })
+  _limitSegments(
+    BuildContext context, {
+    required String? trailing,
+    required String? status,
+    required bool showUnsetAction,
+  }) {
+    final colors = HaloColors.of(context);
+    final noteStyle = HaloTypography.summaryNote(colors);
+    if (trailing != null) {
+      return (
+        segments: [
+          (
+            text: trailing,
+            style: noteStyle.copyWith(
+              fontFeatures: HaloTypography.tabularFigures,
+            ),
+          ),
+          if (status != null) ...[
+            (text: '·', style: noteStyle),
+            (
+              text: status,
+              style: noteStyle.copyWith(fontWeight: const FontWeight(600)),
+            ),
+          ],
+        ],
+        iconWidth: 0,
+        spacing: 4,
+      );
+    }
+    if (showUnsetAction) {
+      return (
+        segments: [(text: context.l10n.monthLimit, style: noteStyle)],
+        iconWidth: 14,
+        spacing: 2,
+      );
+    }
+    return (segments: const [], iconWidth: 0, spacing: 0);
+  }
+
+  /// The trailing group, end-aligned so it stays at the right edge when it
+  /// wraps onto a line of its own.
+  Widget _limitGroup(
+    BuildContext context, {
+    required String? trailing,
+    required String? status,
+    required bool showUnsetAction,
+  }) {
+    final colors = HaloColors.of(context);
+    final (:segments, :iconWidth, :spacing) = _limitSegments(
+      context,
+      trailing: trailing,
+      status: status,
+      showUnsetAction: showUnsetAction,
+    );
+    return Wrap(
+      alignment: WrapAlignment.end,
+      spacing: spacing,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        for (final segment in segments)
+          Text(segment.text, style: segment.style),
+        if (iconWidth > 0)
+          ExcludeSemantics(
+            child: Icon(
+              Icons.chevron_right_rounded,
+              size: iconWidth,
+              color: colors.muted,
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// Inclusion note with the compact limit trailing on the same line when
+  /// it fits; when it does not, the trailing drops below the note, still
+  /// right-aligned under the amounts. Without a limit this is a small
+  /// muted action; the whole summary is the button (see [build]), so this
+  /// needs no target of its own.
+  Widget _noteLine(
+    BuildContext context, {
+    required String note,
+    required String? trailing,
+    required String? status,
+    required bool showUnsetAction,
+  }) {
+    final colors = HaloColors.of(context);
+    final noteStyle = HaloTypography.summaryNote(colors);
+    final noteText = Text(note, style: noteStyle);
+    if (trailing == null && !showUnsetAction) return noteText;
+    final group = _limitGroup(
+      context,
+      trailing: trailing,
+      status: status,
+      showUnsetAction: showUnsetAction,
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final (:segments, :iconWidth, :spacing) = _limitSegments(
+          context,
+          trailing: trailing,
+          status: status,
+          showUnsetAction: showUnsetAction,
+        );
+        var groupWidth = iconWidth;
+        for (final segment in segments) {
+          groupWidth += _textWidth(context, segment.text, segment.style);
+        }
+        final itemCount = segments.length + (iconWidth > 0 ? 1 : 0);
+        if (itemCount > 1) groupWidth += spacing * (itemCount - 1);
+        final fits =
+            !constraints.hasBoundedWidth ||
+            _textWidth(context, note, noteStyle) + 8 + groupWidth <=
+                constraints.maxWidth;
+        if (fits) {
+          return Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [noteText, group],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            noteText,
+            const SizedBox(height: 2),
+            Align(alignment: Alignment.centerRight, child: group),
+          ],
+        );
+      },
+    );
+  }
 
   Widget _amountRow(
     BuildContext context,
@@ -1083,6 +1289,155 @@ class _Summary extends StatelessWidget {
         ? data?.splitCents(includePreorders: include)
         : null;
     final locale = Localizations.localeOf(context);
+    final note = include
+        ? strings.preordersIncluded
+        : strings.preordersExcluded;
+    // The compact limit trailing reads under the amount it compares with:
+    // the monthly total, or the to-date row in split mode. When that
+    // displayed amount is not the eligible spend (to date, excluding
+    // preorders), name the eligible figure instead of implying it.
+    String? limitTrailing;
+    String? limitStatus;
+    String? buttonLabel;
+    final month = data;
+    if (month != null) {
+      final eligible = month.splitCents(includePreorders: false).toDateCents;
+      final limitCents = month.limitCents;
+      String? status;
+      if (limitCents != null) {
+        final limit = BigInt.from(limitCents);
+        final displayedSplit = split;
+        final relevant = displayedSplit != null
+            ? displayedSplit.toDateCents
+            : month.totalCents(includePreorders: include);
+        limitTrailing = relevant == eligible
+            ? '/ ${_compactAmount(limit, locale)}'
+            : '${strings.toDate} · ${_compactAmount(eligible, locale)} / '
+                  '${_compactAmount(limit, locale)}';
+        if (eligible >= limit) {
+          status = eligible == limit
+              ? strings.limitReached
+              : strings.limitExceeded;
+        }
+      }
+      limitStatus = status;
+      final displayed = <String>[
+        if (split != null) ...[
+          '${current ? '${strings.toDate} · ${strings.currentMonth}' : strings.toDate} '
+              '${formatPaymentAmount(split.toDateCents, locale)}',
+          '${strings.upcoming} ${formatPaymentAmount(split.expectedCents, locale)}',
+        ] else
+          '${current ? strings.currentMonthTotal : strings.monthlyTotal} '
+              '${formatPaymentAmount(month.totalCents(includePreorders: include), locale)}',
+      ];
+      buttonLabel = [
+        ...displayed,
+        note,
+        [
+          strings.monthLimit,
+          if (limitCents != null)
+            '${strings.limitScope} : ${formatPaymentAmount(eligible, locale)} / ${formatPaymentAmount(BigInt.from(limitCents), locale)}',
+          ?status,
+        ].join(' · '),
+      ].join(' · ');
+    }
+    final content = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (retry != null) ...[
+          Text(strings.expensesLoadError),
+          HaloTextButton(label: strings.retry, onPressed: retry),
+        ] else if (split != null) ...[
+          MergeSemantics(
+            child: _amountRow(
+              context,
+              strings.toDate,
+              formatPaymentAmount(split.toDateCents, locale),
+              semanticsLabel: current
+                  ? '${strings.toDate} · ${strings.currentMonth}'
+                  : null,
+            ),
+          ),
+          // The limit compares with the to-date amount, so its trailing
+          // sits immediately beneath it; the inclusion note stays last.
+          if (limitTrailing != null) ...[
+            const SizedBox(height: 2),
+            Align(
+              alignment: Alignment.centerRight,
+              child: _limitGroup(
+                context,
+                trailing: limitTrailing,
+                status: limitStatus,
+                showUnsetAction: false,
+              ),
+            ),
+          ],
+          const SizedBox(height: 4),
+          MergeSemantics(
+            child: _amountRow(
+              context,
+              strings.upcoming,
+              formatPaymentAmount(split.expectedCents, locale),
+            ),
+          ),
+          const SizedBox(height: 3),
+          _noteLine(
+            context,
+            note: note,
+            trailing: null,
+            status: null,
+            showUnsetAction: onLimit != null && limitTrailing == null,
+          ),
+        ] else if (preferences.splitTotal) ...[
+          _amountRow(context, strings.monthlyTotal, null),
+        ] else ...[
+          _amountRow(
+            context,
+            strings.monthlyTotal,
+            data == null
+                ? null
+                : formatPaymentAmount(
+                    data!.totalCents(includePreorders: include),
+                    locale,
+                  ),
+            semanticsLabel: current ? strings.currentMonthTotal : null,
+          ),
+          if (data != null) ...[
+            const SizedBox(height: 3),
+            _noteLine(
+              context,
+              note: note,
+              trailing: limitTrailing,
+              status: limitStatus,
+              showUnsetAction: onLimit != null,
+            ),
+          ],
+        ],
+      ],
+    );
+    // The amounts themselves are the month-limit button: its target is the
+    // summary the user is already reading, at least 44 dp tall, and its
+    // spoken label carries the amounts, inclusion note, limit scope with
+    // both full amounts, and any reached/exceeded status together.
+    final body = month != null && onLimit != null
+        ? MergeSemantics(
+            child: Semantics(
+              label: buttonLabel,
+              child: TextButton(
+                focusNode: limitFocus,
+                onPressed: onLimit,
+                style: paymentControlStyle(
+                  context,
+                  padding: EdgeInsets.zero,
+                  minHeight: 44,
+                  foreground: colors.ink,
+                ),
+                child: ExcludeSemantics(child: content),
+              ),
+            ),
+          )
+        : content;
     return Container(
       padding: EdgeInsets.fromLTRB(
         _gutter(context),
@@ -1100,60 +1455,7 @@ class _Summary extends StatelessWidget {
           BoxShadow(color: colors.plank, offset: const Offset(0, -1)),
         ],
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (retry != null) ...[
-            Text(strings.expensesLoadError),
-            HaloTextButton(label: strings.retry, onPressed: retry),
-          ] else if (split != null) ...[
-            MergeSemantics(
-              child: _amountRow(
-                context,
-                strings.toDate,
-                formatPaymentAmount(split.toDateCents, locale),
-                semanticsLabel: current
-                    ? '${strings.toDate} · ${strings.currentMonth}'
-                    : null,
-              ),
-            ),
-            const SizedBox(height: 4),
-            MergeSemantics(
-              child: _amountRow(
-                context,
-                strings.upcoming,
-                formatPaymentAmount(split.expectedCents, locale),
-              ),
-            ),
-            const SizedBox(height: 3),
-            Text(
-              include ? strings.preordersIncluded : strings.preordersExcluded,
-              style: HaloTypography.summaryNote(colors),
-            ),
-          ] else if (preferences.splitTotal) ...[
-            _amountRow(context, strings.monthlyTotal, null),
-          ] else ...[
-            _amountRow(
-              context,
-              strings.monthlyTotal,
-              data == null
-                  ? null
-                  : formatPaymentAmount(
-                      data!.totalCents(includePreorders: include),
-                      locale,
-                    ),
-              semanticsLabel: current ? strings.currentMonthTotal : null,
-            ),
-            if (data != null) ...[
-              const SizedBox(height: 3),
-              Text(
-                include ? strings.preordersIncluded : strings.preordersExcluded,
-                style: HaloTypography.summaryNote(colors),
-              ),
-            ],
-          ],
-        ],
-      ),
+      child: body,
     );
   }
 }

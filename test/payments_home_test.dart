@@ -170,7 +170,7 @@ void main() {
           onOpenExpense: onOpenExpense ?? (_, _, _) async {},
           onThemeLoaded: (_) {},
           onLanguageLoaded: (_) {},
-          onOpenSettings: (openedStore, preferences, commit) =>
+          onOpenSettings: (openedStore, preferences, commit, commitLimit) =>
               Navigator.of(context).push<void>(
                 MaterialPageRoute<void>(
                   builder: (context) => SettingsPage(
@@ -182,6 +182,8 @@ void main() {
                     onLanguageCommit: openedStore.setLanguage,
                     readAddOnLeft: openedStore.readAddOnLeft,
                     onAddOnLeftCommit: openedStore.setAddOnLeft,
+                    readDefaultLimit: openedStore.readDefaultLimit,
+                    onDefaultLimitCommit: commitLimit,
                     onOpenSources: () => Navigator.of(context).push<void>(
                       MaterialPageRoute<void>(
                         builder: (_) => SourcesPage(store: openedStore),
@@ -541,7 +543,12 @@ void main() {
       );
       await pumpUntilIdle(tester);
       final amount = formatPaymentAmount(BigInt.from(cents) * BigInt.two, _fr);
-      expect(find.bySemanticsLabel(amount), findsOneWidget);
+      expect(
+        find.bySemanticsLabel(
+          RegExp('Total du mois en cours ${RegExp.escape(amount)}'),
+        ),
+        findsOneWidget,
+      );
       expect(tester.getSize(find.text(amount)).height, greaterThan(40));
       expect(tester.getSize(find.text(amount)).width, lessThanOrEqualTo(288));
       final fab = find.bySemanticsLabel('Ajouter une dépense');
@@ -559,7 +566,12 @@ void main() {
       await tester.drag(find.text('10'), const Offset(-90, 0));
       await pumpUntilIdle(tester);
       expect(find.text('Janvier 2027'), findsOneWidget);
-      expect(find.bySemanticsLabel(amount), findsNothing);
+      expect(
+        find.bySemanticsLabel(
+          RegExp('Total du mois en cours ${RegExp.escape(amount)}'),
+        ),
+        findsNothing,
+      );
       expect(tester.takeException(), isNull);
       await disposeApp(tester);
     },
@@ -1181,7 +1193,10 @@ void main() {
     );
     await pumpUntilIdle(tester);
     expect(find.text('Décembre 2026'), findsOneWidget);
-    expect(find.bySemanticsLabel('Total du mois en cours'), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(RegExp('Total du mois en cours')),
+      findsOneWidget,
+    );
     expect(find.text('Café'), findsOneWidget);
     expect(_monthControl('Mois en cours'), findsNothing);
     expect(_todayColor(tester), HaloColors.light.lacquer);
@@ -1196,8 +1211,14 @@ void main() {
     expect(find.text('Novembre'), findsOneWidget);
     expect(find.text('Café'), findsNothing);
     expect(find.text('9,00\u00a0€'), findsNWidgets(2));
-    expect(find.bySemanticsLabel('Total du mois en cours'), findsNothing);
-    expect(find.bySemanticsLabel('Total du mois'), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(RegExp('Total du mois en cours')),
+      findsNothing,
+    );
+    expect(
+      find.bySemanticsLabel(RegExp(r'Total du mois [0-9]')),
+      findsOneWidget,
+    );
     expect(
       tester.widget<Text>(find.text('Novembre 2026')).style!.color,
       HaloColors.light.ink,
@@ -1214,7 +1235,10 @@ void main() {
     await pumpUntilIdle(tester);
     expect(find.text('Décembre 2026'), findsOneWidget);
     expect(find.text('Café'), findsOneWidget);
-    expect(find.bySemanticsLabel('Total du mois en cours'), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(RegExp('Total du mois en cours')),
+      findsOneWidget,
+    );
     expect(_monthControl('Mois en cours'), findsNothing);
 
     await tester.tap(_monthControl('Mois suivant'));
@@ -1385,7 +1409,10 @@ void main() {
     );
     await pumpUntilIdle(tester);
     expect(find.text('Décembre 2026'), findsOneWidget);
-    expect(find.bySemanticsLabel('Total du mois en cours'), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(RegExp('Total du mois en cours')),
+      findsOneWidget,
+    );
     expect(
       tester.widget<Text>(find.text('Décembre 2026')).style!.color,
       HaloColors.light.ink,
@@ -1397,8 +1424,14 @@ void main() {
     expect(find.text('Janvier 2027'), findsOneWidget);
     expect(find.text('Janvier'), findsOneWidget);
     expect(_monthControl('Mois en cours'), findsOneWidget);
-    expect(find.bySemanticsLabel('Total du mois en cours'), findsNothing);
-    expect(find.bySemanticsLabel('Total du mois'), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(RegExp('Total du mois en cours')),
+      findsNothing,
+    );
+    expect(
+      find.bySemanticsLabel(RegExp(r'Total du mois [0-9]')),
+      findsOneWidget,
+    );
     expect(
       tester.widget<Text>(find.text('Janvier 2027')).style!.color,
       HaloColors.light.ink,
@@ -1413,8 +1446,11 @@ void main() {
     expect(find.text('Février 2027'), findsNothing);
     expect(_monthControl('Mois en cours'), findsOneWidget);
     // The spoken label, not only the color, marks the calendar month.
-    expect(find.bySemanticsLabel('Total du mois en cours'), findsOneWidget);
-    expect(find.bySemanticsLabel('Total du mois'), findsNothing);
+    expect(
+      find.bySemanticsLabel(RegExp('Total du mois en cours')),
+      findsOneWidget,
+    );
+    expect(find.bySemanticsLabel(RegExp(r'Total du mois [0-9]')), findsNothing);
     expect(
       tester.widget<Text>(find.text('Janvier 2027')).style!.color,
       HaloColors.light.ink,
@@ -1430,8 +1466,14 @@ void main() {
     expect(find.text('Janvier 2027'), findsOneWidget);
     expect(find.text('Février 2027'), findsNothing);
     expect(_monthControl('Mois en cours'), findsOneWidget);
-    expect(find.bySemanticsLabel('Total du mois en cours'), findsNothing);
-    expect(find.bySemanticsLabel('Total du mois'), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(RegExp('Total du mois en cours')),
+      findsNothing,
+    );
+    expect(
+      find.bySemanticsLabel(RegExp(r'Total du mois [0-9]')),
+      findsOneWidget,
+    );
     expect(
       tester.widget<Text>(find.text('Janvier 2027')).style!.color,
       HaloColors.light.ink,
@@ -1444,7 +1486,10 @@ void main() {
     expect(find.text('Février'), findsOneWidget);
     expect(find.text('Janvier'), findsNothing);
     expect(_monthControl('Mois en cours'), findsNothing);
-    expect(find.bySemanticsLabel('Total du mois en cours'), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(RegExp('Total du mois en cours')),
+      findsOneWidget,
+    );
     expect(
       tester.widget<Text>(find.text('Février 2027')).style!.color,
       HaloColors.light.ink,
@@ -1737,15 +1782,21 @@ void main() {
     );
 
     final eyebrowTop = tester
-        .getTopLeft(find.bySemanticsLabel('Total du mois en cours'))
+        .getTopLeft(find.bySemanticsLabel(RegExp('Total du mois en cours')))
         .dy;
 
     await tester.tap(find.byIcon(Icons.chevron_left_rounded));
     await pumpUntilIdle(tester);
     expect(tester.takeException(), isNull);
     expect(find.text('Mai 2026'), findsOneWidget);
-    expect(find.bySemanticsLabel('Total du mois en cours'), findsNothing);
-    expect(find.bySemanticsLabel('Total du mois'), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(RegExp('Total du mois en cours')),
+      findsNothing,
+    );
+    expect(
+      find.bySemanticsLabel(RegExp(r'Total du mois [0-9]')),
+      findsOneWidget,
+    );
     final reset = _monthControl('Mois en cours');
     expect(reset, findsOneWidget);
     // The reset control lives in the heading row, never in a block of its own.
@@ -1756,7 +1807,10 @@ void main() {
     // The test font wraps the title when the reset appears, so the month block
     // may grow by at most one wrapped line, never by a 44 px control row.
     expect(
-      tester.getTopLeft(find.bySemanticsLabel('Total du mois')).dy - eyebrowTop,
+      tester
+              .getTopLeft(find.bySemanticsLabel(RegExp(r'Total du mois [0-9]')))
+              .dy -
+          eyebrowTop,
       lessThan(24),
     );
     expect(
@@ -1780,7 +1834,7 @@ void main() {
     expect(find.text('Juin 2026'), findsOneWidget);
 
     final eyebrowTop = tester
-        .getTopLeft(find.bySemanticsLabel('Total du mois en cours'))
+        .getTopLeft(find.bySemanticsLabel(RegExp('Total du mois en cours')))
         .dy;
     final nextRight = tester.getRect(_monthControl('Mois suivant')).right;
 
@@ -1789,7 +1843,9 @@ void main() {
     expect(find.text('Mai 2026'), findsOneWidget);
     expect(_monthControl('Mois en cours'), findsOneWidget);
     expect(
-      tester.getTopLeft(find.bySemanticsLabel('Total du mois')).dy,
+      tester
+          .getTopLeft(find.bySemanticsLabel(RegExp(r'Total du mois [0-9]')))
+          .dy,
       eyebrowTop,
     );
     expect(tester.getRect(_monthControl('Mois suivant')).right, nextRight);
@@ -3148,7 +3204,10 @@ void main() {
     await pumpUntilIdle(tester);
 
     expect(find.text('Février 2027'), findsOneWidget);
-    expect(find.bySemanticsLabel('Total du mois en cours'), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(RegExp('Total du mois en cours')),
+      findsOneWidget,
+    );
     // 2,00 + 3,00 + 33,33 expenses + 4,00 preorder.
     expect(find.text('42,33\u00a0€'), findsOneWidget);
     expect(find.text('Précommandes du mois incluses.'), findsOneWidget);

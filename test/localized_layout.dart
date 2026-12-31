@@ -193,10 +193,14 @@ void _localizedLayoutTests() {
               expectWithinWidth(find.text(included));
 
               for (final label in [toDate, upcoming]) {
-                final row = find.ancestor(
-                  of: find.text(label),
-                  matching: find.byType(MergeSemantics),
-                );
+                // Nearest MergeSemantics is the row itself; the summary
+                // button adds another one above both rows.
+                final row = find
+                    .ancestor(
+                      of: find.text(label),
+                      matching: find.byType(MergeSemantics),
+                    )
+                    .first;
                 expect(row, findsOneWidget);
                 // The full amount is present in this row alone.
                 final amountFinder = find.descendant(
@@ -207,28 +211,27 @@ void _localizedLayoutTests() {
                 expectWithinWidth(amountFinder);
                 expectWithinWidth(find.text(label));
               }
-              // Each pair is read together once, today before upcoming.
-              final firstNode = tester.getSemantics(find.text(toDate));
-              final labels = <String>[];
-              firstNode.parent!.visitChildren((node) {
-                labels.add(node.getSemanticsData().label);
-                return true;
-              });
-              final todayIndex = labels.indexWhere(
-                (label) => label.contains(toDate) && label.contains(amount),
-              );
+              // One summary button reads both pairs together, in order.
+              final label = tester
+                  .getSemantics(
+                    find.bySemanticsLabel(RegExp(RegExp.escape(toDate))),
+                  )
+                  .getSemanticsData()
+                  .label;
+              final todayIndex = label.indexOf(toDate);
+              final upcomingIndex = label.indexOf(upcoming);
               expect(todayIndex, greaterThanOrEqualTo(0));
-              expect(labels[todayIndex], contains(toDate));
-              if (current) {
-                expect(labels[todayIndex], contains(currentMonth));
-              } else {
-                expect(labels[todayIndex], isNot(contains(currentMonth)));
-              }
-              final upcomingIndex = labels.indexWhere(
-                (label) => label.contains(upcoming) && label.contains(amount),
-              );
               expect(upcomingIndex, greaterThan(todayIndex));
-              expect(labels[upcomingIndex], isNot(contains(currentMonth)));
+              expect(label.indexOf(amount), greaterThan(todayIndex));
+              expect(label.indexOf(amount), lessThan(upcomingIndex));
+              if (current) {
+                expect(
+                  label.indexOf(currentMonth),
+                  allOf(greaterThan(todayIndex), lessThan(upcomingIndex)),
+                );
+              } else {
+                expect(label, isNot(contains(currentMonth)));
+              }
               // Visual order matches: today first, upcoming second.
               final first = tester.getRect(find.text(toDate));
               final second = tester.getRect(find.text(upcoming));
@@ -242,13 +245,20 @@ void _localizedLayoutTests() {
             );
             expect(
               find.bySemanticsLabel(
-                english
-                    ? 'Monthly total · Current month'
-                    : 'Total du mois en cours',
+                RegExp(
+                  RegExp.escape(
+                    english
+                        ? 'Monthly total · Current month'
+                        : 'Total du mois en cours',
+                  ),
+                ),
               ),
               findsOneWidget,
             );
-            expect(find.bySemanticsLabel(total), findsOneWidget);
+            expect(
+              find.bySemanticsLabel(RegExp(RegExp.escape(total))),
+              findsOneWidget,
+            );
             expect(
               tester.getSize(find.text(total)).width,
               lessThanOrEqualTo(size.width - (size.width == 320 ? 32 : 40)),

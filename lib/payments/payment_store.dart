@@ -26,7 +26,9 @@ class PaymentStore {
   static const String _sourcesTable = 'expense_sources';
   static const String _sourceLogosTable = 'selected_source_logos';
   static const String _installmentTable = 'installment_purchases';
-  static const int _schemaVersion = 13;
+  static const String _limitsTable = 'spending_limits';
+  static const String _defaultScope = 'default';
+  static const int _schemaVersion = 14;
   static const String _civilDatePattern =
       '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]';
   static const int _postingSeriesBatchSize = 128;
@@ -72,6 +74,7 @@ CREATE TABLE payments(
           await _createLanguagePreferences(database);
           await _createInstallmentPurchases(database);
           await _addSplitTotal(database);
+          await _createSpendingLimits(database);
         },
         onUpgrade: (database, oldVersion, newVersion) async {
           if (oldVersion < 2) await _createRecurringCharges(database);
@@ -92,6 +95,7 @@ CREATE TABLE payments(
           if (oldVersion < 11) await _createLanguagePreferences(database);
           if (oldVersion < 12) await _createInstallmentPurchases(database);
           if (oldVersion < 13) await _addSplitTotal(database);
+          if (oldVersion < 14) await _createSpendingLimits(database);
         },
       ),
     );
@@ -166,6 +170,15 @@ CREATE TABLE ledger_preferences(
       'ALTER TABLE $_preferencesTable ADD COLUMN split_total '
       'INTEGER NOT NULL DEFAULT 0 CHECK(split_total IN (0, 1))',
     );
+  }
+
+  static Future<void> _createSpendingLimits(Database database) async {
+    await database.execute('''
+CREATE TABLE $_limitsTable(
+  scope TEXT NOT NULL PRIMARY KEY CHECK(scope = '$_defaultScope' OR scope GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-01'),
+  amount_cents INTEGER NOT NULL CHECK(typeof(amount_cents) = 'integer' AND amount_cents > 0)
+)
+''');
   }
 
   static Future<void> _createAppearancePreferences(Database database) async {
@@ -718,6 +731,36 @@ END
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
+  Future<int?> readDefaultLimit() async {
+    final rows = await _database.query(
+      _limitsTable,
+      columns: const ['amount_cents'],
+      where: 'scope = ?',
+      whereArgs: [_defaultScope],
+    );
+    return rows.isEmpty ? null : rows.single['amount_cents'] as int;
+  }
+
+  /// Omit [month] for the standing limit. Null clears only the selected scope.
+  Future<void> setSpendingLimit(int? amountCents, {DateTime? month}) async {
+    final scope = month == null
+        ? _defaultScope
+        : _dateKey(DateTime.utc(month.year, month.month));
+    if (amountCents == null) {
+      await _database.delete(
+        _limitsTable,
+        where: 'scope = ?',
+        whereArgs: [scope],
+      );
+      return;
+    }
+    if (amountCents <= 0) throw ArgumentError.value(amountCents, 'amountCents');
+    await _database.insert(_limitsTable, {
+      'scope': scope,
+      'amount_cents': amountCents,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
   Future<ThemeMode> readThemeMode() async {
     final rows = await _database.query(
       _appearanceTable,
@@ -955,7 +998,18 @@ WHERE occurrence.due_on BETWEEN ? AND ?
 
       expenses.sort(compareLedgerExpenses);
       preorders.sort(compareLedgerExpenses);
+      final limits = await transaction.query(
+        _limitsTable,
+        where: 'scope IN (?, ?)',
+        whereArgs: [_defaultScope, firstKey],
+      );
+      final byScope = {
+        for (final row in limits)
+          row['scope'] as String: row['amount_cents'] as int,
+      };
       return MonthExpenses(
+        defaultLimitCents: byScope[_defaultScope],
+        overrideLimitCents: byScope[firstKey],
         expenses: expenses,
         preorders: preorders,
         expenseSplit: (
